@@ -14,6 +14,9 @@ dependencies = [
   "pydantic>=2.12,<3",
 ]
 
+[project.scripts]
+ghost-deck = "ghost_deck.cli:main"
+
 [project.optional-dependencies]
 dev = [
   "mypy>=1.18",

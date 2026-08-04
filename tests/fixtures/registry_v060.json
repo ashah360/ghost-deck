@@ -1,0 +1,97 @@
+{
+  "cozy-granite-otter": {
+    "repo": "/home/example/projects/demo-repo",
+    "status": "created",
+    "model": "example-model-1",
+    "runtime": "local",
+    "session_key": "agent:main:example:group:TEXAMPLE000/CEXAMPLE000:demo0000000000000000",
+    "updated_at": 1785000000.0
+  },
+  "breezy-silver-cougar": {
+    "repo": "https://github.com/example/demo-repo",
+    "status": "created",
+    "runtime": "cloud",
+    "session_key": "",
+    "updated_at": 1785000060.0
+  },
+  "failed-before-first-run": {
+    "repo": "/home/example/projects/demo-repo",
+    "status": "failed",
+    "runtime": "local",
+    "session_key": "",
+    "status_note": "orphaned by gateway restart",
+    "updated_at": 1785000120.0
+  },
+  "Fix demo webhook retries": {
+    "repo": "/home/example/projects/demo-repo",
+    "repo_url": "https://github.com/example/demo-repo",
+    "status": "running",
+    "task": "EXAMPLE-PROMPT-PREFIX: implement the demo webhook retry behavior end to end",
+    "model": "example-model-1",
+    "runtime": "local",
+    "session_key": "agent:main:example:group:TEXAMPLE000/CEXAMPLE000:demo0000000000000000",
+    "cursor_session_id": "bc-00000000-0000-4000-8000-000000000001",
+    "latest_run_id": "run-00000000-0000-4000-8000-0000000000a1",
+    "updated_at": 1785000300.5,
+    "subscribers": {
+      "agent:main:example:group:TEXAMPLE000/CEXAMPLE000:demo0000000000000000": 300.0
+    },
+    "update_interval_s": 300.0,
+    "last_prompt_seq": 2,
+    "supervision": {
+      "phase": "streaming",
+      "watchdog": { "last_poll_ts": 1785000290.0 }
+    },
+    "starting_ref": "main",
+    "worker": "worker-1"
+  },
+  "Ship demo feature": {
+    "repo": "https://github.com/example/demo-repo",
+    "repo_url": "https://github.com/example/demo-repo",
+    "status": "completed",
+    "task": "EXAMPLE-PROMPT-PREFIX: ship the demo feature behind a flag",
+    "model": "example-model-1",
+    "runtime": "cloud",
+    "session_key": "",
+    "cursor_session_id": "bc-00000000-0000-4000-8000-000000000002",
+    "latest_run_id": "run-00000000-0000-4000-8000-0000000000a2",
+    "agents_ui_url": "https://cursor.com/agents/bc-00000000-0000-4000-8000-000000000002",
+    "updated_at": 1785000400.0,
+    "duration_s": 512.3,
+    "files_changed_count": 4
+  },
+  "Cancel demo chore": {
+    "repo": "https://github.com/example/demo-repo",
+    "repo_url": "https://github.com/example/demo-repo",
+    "status": "cancelled",
+    "task": "EXAMPLE-PROMPT-PREFIX: chore that was cancelled midway",
+    "runtime": "cloud",
+    "session_key": "",
+    "cursor_session_id": "bc-00000000-0000-4000-8000-000000000003",
+    "latest_run_id": "run-00000000-0000-4000-8000-0000000000a3",
+    "agents_ui_url": "https://cursor.com/agents/bc-00000000-0000-4000-8000-000000000003",
+    "updated_at": 1785000500.0
+  },
+  "Time out demo probe": {
+    "repo": "/home/example/worktrees/demo-repo-probe",
+    "repo_url": "https://github.com/example/demo-repo",
+    "status": "timeout",
+    "task": "EXAMPLE-PROMPT-PREFIX: probe that timed out",
+    "runtime": "local",
+    "session_key": "",
+    "cursor_session_id": "bc-00000000-0000-4000-8000-000000000004",
+    "latest_run_id": "run-00000000-0000-4000-8000-0000000000a4",
+    "updated_at": 1785000600.0,
+    "duration_s": 1800.0
+  },
+  "mystery-status-record": {
+    "repo": "https://github.com/example/demo-repo",
+    "status": "paused",
+    "runtime": "cloud",
+    "session_key": "",
+    "cursor_session_id": "bc-00000000-0000-4000-8000-000000000005",
+    "latest_run_id": "run-00000000-0000-4000-8000-0000000000a5",
+    "updated_at": 1785000700.0
+  },
+  "corrupt-entry": "not-an-object"
+}
