@@ -1,16 +1,18 @@
-"""Snapshot contract: shape, ordering, and airtight sanitization."""
+"""Snapshot contract: shape, ordering, consistency, airtight sanitization."""
 
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
+import pytest
 from conftest import REGISTRY_FIXTURE, make_record, ok_read
 
 from ghost_deck.domain import PROTOCOL_VERSION, DeckStatus, RegistryHealth
 from ghost_deck.lifecycle import acknowledge, sweep
 from ghost_deck.reconcile import reconcile
 from ghost_deck.registry import load_registry
-from ghost_deck.snapshot import build_snapshot, repo_display_name
+from ghost_deck.snapshot import build_snapshot, repo_display_name, safe_http_url
 from ghost_deck.store import DeckStore
 
 T0 = 1_785_000_000.0
@@ -119,3 +121,110 @@ def test_repo_display_name_never_exposes_paths() -> None:
     assert repo_display_name(None, "https://github.com/example/demo-repo.git") == "demo-repo"
     assert repo_display_name(None, None) is None
     assert repo_display_name("///", None) is None
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://user:secret@example.com/example/demo-repo",
+        "https://example.com/repo.git?token=SECRET",
+        "https://TOKEN@example.com",
+        "https://:secret@example.com/repo",
+        "https://example.com/repo#fragment",
+        "https://[invalid",
+        "https://",
+        "not a url",
+        "ftp://example.com/repo",
+        "file:///home/example/projects/demo-repo",
+        "cursor://anysphere.cursor-deeplink/background-agent?bcId=bc-1",
+    ],
+)
+def test_unsafe_urls_are_rejected_outright(url: str) -> None:
+    assert safe_http_url(url) is None
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://github.com/example/demo-repo",
+        "https://cursor.com/agents/bc-00000000-0000-4000-8000-000000000002",
+        "http://internal-host:8080/team/demo-repo",
+    ],
+)
+def test_ordinary_urls_pass_through_unchanged(url: str) -> None:
+    assert safe_http_url(url) == url
+
+
+def test_unsafe_urls_are_never_mined_for_repo_names() -> None:
+    assert repo_display_name(None, "https://user:secret@example.com/example/demo-repo") is None
+    assert repo_display_name(None, "https://example.com/demo-repo.git?token=SECRET") is None
+    assert repo_display_name(None, "https://TOKEN@example.com") is None
+    # ...but a safe fallback source is still used.
+    assert (
+        repo_display_name(
+            "/home/example/projects/demo-repo", "https://example.com/other.git?token=SECRET"
+        )
+        == "demo-repo"
+    )
+
+
+def test_credential_bearing_urls_never_reach_the_snapshot(store: DeckStore) -> None:
+    record = make_record(
+        "leaky",
+        DeckStatus.RUNNING,
+        repo="/home/example/projects/demo-repo",
+        repo_url="https://user:secret@example.com/example/demo-repo.git?token=QUERYSECRET",
+        agents_ui_url="https://APITOKEN@cursor.com/agents/bc-1",
+    )
+    reconcile(store, ok_read(record), now=T0)
+
+    payload = build_snapshot(store, now=T0 + 1).model_dump_json()
+    view = build_snapshot(store, now=T0 + 1).slots[0]
+
+    assert view.repo_url is None
+    assert view.agents_ui_url is None
+    assert view.repo_name == "demo-repo"  # from the local basename, not the URL
+    assert "secret" not in payload
+    assert "QUERYSECRET" not in payload
+    assert "APITOKEN" not in payload
+
+
+def test_snapshot_revision_and_rows_come_from_one_commit(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A writer committing mid-read must not produce revision N with N+1 rows."""
+    db_path = tmp_path / "deck.sqlite3"
+    with DeckStore.open(db_path) as writer, DeckStore.open(db_path) as reader:
+        reconcile(writer, ok_read(make_record("a", DeckStatus.RUNNING)), now=T0)
+
+        original_meta = reader._meta
+        fired = False
+
+        def meta_then_concurrent_commit(key: str) -> str:
+            nonlocal fired
+            value = original_meta(key)
+            if not fired:
+                fired = True
+                reconcile(
+                    writer,
+                    ok_read(
+                        make_record("a", DeckStatus.RUNNING),
+                        make_record("b", DeckStatus.RUNNING),
+                    ),
+                    now=T0 + 1,
+                )
+            return value
+
+        monkeypatch.setattr(reader, "_meta", meta_then_concurrent_commit)
+        snapshot = build_snapshot(reader, now=T0 + 2)
+
+        assert fired, "the interleaved writer never ran"
+        # Revision 1 content: exactly session "a". Seeing "b" here would mean
+        # rows came from the writer's later commit than the revision did.
+        assert snapshot.revision == 1
+        assert [view.handle for view in snapshot.slots] == ["a"]
+
+        # After the read transaction ends, the new commit is fully visible.
+        after = build_snapshot(reader, now=T0 + 3)
+        assert after.revision == 2
+        assert [view.handle for view in after.slots] == ["a", "b"]

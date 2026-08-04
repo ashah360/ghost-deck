@@ -55,7 +55,7 @@
     "session_key": "",
     "cursor_session_id": "bc-00000000-0000-4000-8000-000000000002",
     "latest_run_id": "run-00000000-0000-4000-8000-0000000000a2",
-    "agents_ui_url": "https://cursor.com/agents?selectedBcId=bc-00000000-0000-4000-8000-000000000002",
+    "agents_ui_url": "https://cursor.com/agents/bc-00000000-0000-4000-8000-000000000002",
     "updated_at": 1785000400.0,
     "duration_s": 512.3,
     "files_changed_count": 4
@@ -69,7 +69,7 @@
     "session_key": "",
     "cursor_session_id": "bc-00000000-0000-4000-8000-000000000003",
     "latest_run_id": "run-00000000-0000-4000-8000-0000000000a3",
-    "agents_ui_url": "https://cursor.com/agents?selectedBcId=bc-00000000-0000-4000-8000-000000000003",
+    "agents_ui_url": "https://cursor.com/agents/bc-00000000-0000-4000-8000-000000000003",
     "updated_at": 1785000500.0
   },
   "Time out demo probe": {

@@ -1,8 +1,10 @@
-"""SQLite store: schema invariants, migrations, restart persistence."""
+"""SQLite store: schema invariants, migrations, permissions, persistence."""
 
 from __future__ import annotations
 
 import sqlite3
+import stat
+import threading
 from pathlib import Path
 
 import pytest
@@ -11,6 +13,10 @@ from conftest import make_record, make_row, ok_read
 from ghost_deck.domain import DeckStatus, SessionRow
 from ghost_deck.reconcile import reconcile
 from ghost_deck.store import DeckStore, default_state_path
+
+
+def _mode(path: Path) -> int:
+    return stat.S_IMODE(path.stat().st_mode)
 
 
 def test_unique_active_slot_enforced_at_db_level(store: DeckStore) -> None:
@@ -65,6 +71,60 @@ def test_migrations_are_idempotent_on_reopen(tmp_path: Path) -> None:
     with DeckStore.open(db_path) as store:
         version = store._conn.execute("PRAGMA user_version").fetchone()[0]
         assert version == 1
+
+
+def test_state_dir_and_database_are_private(tmp_path: Path) -> None:
+    state_dir = tmp_path / "state"
+    db_path = state_dir / "deck.sqlite3"
+
+    with DeckStore.open(db_path) as store:
+        with store.write():
+            store.insert(make_row("uid-a", "handle-a", slot=1))
+
+        assert _mode(state_dir) == 0o700
+        assert _mode(db_path) == 0o600
+        # WAL sidecar inherits the database file's owner-only mode.
+        wal = db_path.with_name(db_path.name + "-wal")
+        assert wal.exists()
+        assert _mode(wal) == 0o600
+
+
+def test_loose_permissions_are_tightened_on_reopen(tmp_path: Path) -> None:
+    state_dir = tmp_path / "state"
+    db_path = state_dir / "deck.sqlite3"
+    DeckStore.open(db_path).close()
+    state_dir.chmod(0o755)
+    db_path.chmod(0o644)
+
+    DeckStore.open(db_path).close()
+
+    assert _mode(state_dir) == 0o700
+    assert _mode(db_path) == 0o600
+
+
+def test_concurrent_first_open_migrates_cleanly(tmp_path: Path) -> None:
+    db_path = tmp_path / "state" / "deck.sqlite3"
+    workers = 6
+    barrier = threading.Barrier(workers)
+    errors: list[str] = []
+
+    def open_and_close() -> None:
+        try:
+            barrier.wait(timeout=10)
+            DeckStore.open(db_path).close()
+        except Exception as exc:
+            errors.append(repr(exc))
+
+    threads = [threading.Thread(target=open_and_close) for _ in range(workers)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=30)
+
+    assert errors == []
+    with DeckStore.open(db_path) as store:
+        assert store._conn.execute("PRAGMA user_version").fetchone()[0] == 1
+        assert store.revision() == 0
 
 
 def test_task_is_absent_from_schema_and_domain(store: DeckStore) -> None:

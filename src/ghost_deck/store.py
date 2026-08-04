@@ -13,8 +13,15 @@ Schema invariants enforced at the database level:
 - slots are >= 1 and ``unread`` is a strict boolean.
 
 Migrations are a small ordered list keyed off ``PRAGMA user_version``; no
-framework. In production the database lives outside ``~/.hermes`` (see
+framework. Each migration runs under ``BEGIN IMMEDIATE`` with the version
+rechecked inside the transaction, so concurrent first opens serialize
+cleanly. In production the database lives outside ``~/.hermes`` (see
 :func:`default_state_path`); tests inject temporary paths.
+
+The database's parent directory is treated as Deck-owned private state:
+:meth:`DeckStore.open` enforces ``0700`` on it and ``0600`` on the database
+file (new or pre-existing). SQLite creates its WAL/SHM sidecars with the
+database file's mode, and the private directory covers them regardless.
 """
 
 from __future__ import annotations
@@ -26,7 +33,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from types import TracebackType
-from typing import cast
+from typing import NamedTuple, cast
 
 from .domain import DeckStatus, RegistryHealth, SessionRow
 
@@ -62,6 +69,10 @@ _MIGRATIONS: tuple[tuple[str, ...], ...] = (
         CREATE UNIQUE INDEX sessions_active_handle
             ON sessions (handle) WHERE released_at IS NULL
         """,
+        """
+        CREATE INDEX sessions_dispatch_history
+            ON sessions (handle, latest_run_id)
+        """,
         "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
         """
         INSERT INTO meta (key, value) VALUES
@@ -92,6 +103,15 @@ _SESSION_COLUMNS = (
     "acked_at",
     "released_at",
 )
+
+
+class SnapshotState(NamedTuple):
+    """Revision, health, and active rows read in one SQLite transaction."""
+
+    revision: int
+    health: RegistryHealth
+    flagged_handles: tuple[str, ...]
+    rows: tuple[SessionRow, ...]
 
 
 def default_state_path() -> Path:
@@ -140,12 +160,22 @@ class DeckStore:
     @classmethod
     def open(cls, path: str | Path) -> DeckStore:
         db_path = Path(path)
-        db_path.parent.mkdir(parents=True, exist_ok=True)
-        conn = sqlite3.connect(str(db_path), isolation_level=None)
+        state_dir = db_path.parent
+        state_dir.mkdir(parents=True, exist_ok=True)
+        os.chmod(state_dir, 0o700)
+        # Create (or tighten) the database file with owner-only permissions
+        # *before* SQLite touches it: the WAL/SHM sidecars inherit the
+        # database file's mode, and the 0700 directory covers them anyway.
+        fd = os.open(db_path, os.O_RDWR | os.O_CREAT, 0o600)
+        os.close(fd)
+        os.chmod(db_path, 0o600)
+        conn = sqlite3.connect(str(db_path), timeout=5.0, isolation_level=None)
         conn.row_factory = sqlite3.Row
+        # busy_timeout must be in place before the WAL switch so concurrent
+        # opens wait for the journal-mode lock instead of failing.
+        conn.execute("PRAGMA busy_timeout=5000")
         conn.execute("PRAGMA journal_mode=WAL")
         conn.execute("PRAGMA synchronous=NORMAL")
-        conn.execute("PRAGMA busy_timeout=5000")
         store = cls(conn)
         store._migrate()
         return store
@@ -164,16 +194,21 @@ class DeckStore:
     ) -> None:
         self.close()
 
+    def _user_version(self) -> int:
+        return int(self._conn.execute("PRAGMA user_version").fetchone()[0])
+
     def _migrate(self) -> None:
-        version = int(self._conn.execute("PRAGMA user_version").fetchone()[0])
         for target, statements in enumerate(_MIGRATIONS, start=1):
-            if version >= target:
+            if self._user_version() >= target:
                 continue
             self._conn.execute("BEGIN IMMEDIATE")
             try:
-                for statement in statements:
-                    self._conn.execute(statement)
-                self._conn.execute(f"PRAGMA user_version = {target:d}")
+                # Recheck under the write lock: a concurrent open may have
+                # applied this migration between the check and the BEGIN.
+                if self._user_version() < target:
+                    for statement in statements:
+                        self._conn.execute(statement)
+                    self._conn.execute(f"PRAGMA user_version = {target:d}")
             except BaseException:
                 self._conn.execute("ROLLBACK")
                 raise
@@ -262,6 +297,23 @@ class DeckStore:
     def occupied_slots(self) -> frozenset[int]:
         rows = self._conn.execute("SELECT slot FROM sessions WHERE released_at IS NULL").fetchall()
         return frozenset(cast(int, row["slot"]) for row in rows)
+
+    def snapshot_state(self) -> SnapshotState:
+        """Revision, health, and active rows from one read transaction.
+
+        Snapshots must never pair revision N with another commit's rows, so
+        all three reads share a single SQLite transaction.
+        """
+        self._conn.execute("BEGIN")
+        try:
+            revision = self.revision()
+            health, flagged = self.registry_health()
+            rows = self.active_rows()
+        except BaseException:
+            self._conn.execute("ROLLBACK")
+            raise
+        self._conn.execute("COMMIT")
+        return SnapshotState(revision=revision, health=health, flagged_handles=flagged, rows=rows)
 
     def insert(self, row: SessionRow) -> None:
         columns = ", ".join(_SESSION_COLUMNS)
