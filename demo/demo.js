@@ -21,6 +21,9 @@
   const DIAL_STEP_DEG = 40;
   const LOG_LINES = 7;
 
+  // Display text for the scenario's explicit link_state; no policy here.
+  const LINK_TEXT = { standby: "standby", down: "link down", live: "live" };
+
   const steps = SCENARIO.steps;
   const durationMs = SCENARIO.duration_ms;
 
@@ -151,9 +154,10 @@
     );
 
     el.caption.textContent = step.caption;
-    el.linkText.textContent = step.connected ? "live" : "link down";
-    el.linkDot.classList.toggle("live", step.connected);
-    el.linkDot.classList.toggle("down", !step.connected);
+    el.linkText.textContent = LINK_TEXT[step.link_state];
+    el.linkDot.classList.toggle("live", step.link_state === "live");
+    el.linkDot.classList.toggle("down", step.link_state === "down");
+    el.linkDot.classList.toggle("standby", step.link_state === "standby");
     el.bankText.textContent = bank.display;
     el.revisionText.textContent = step.revision === null ? "\u2014" : String(step.revision);
     renderLog(index);
@@ -162,7 +166,7 @@
     el.timeText.textContent = (ms / 1000).toFixed(1) + "s / " + (durationMs / 1000).toFixed(1) + "s";
     el.stage.dataset.ms = String(Math.round(ms));
     el.stage.dataset.step = String(index);
-    el.stage.dataset.connected = String(step.connected);
+    el.stage.dataset.linkState = step.link_state;
   }
 
   // -- public deterministic seek -------------------------------------------

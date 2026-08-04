@@ -278,6 +278,7 @@ body.reduced-motion * { transition: none !important; animation: none !important;
 
 .dot.live { background: #4ec27f; }
 .dot.down { background: #d98a3d; }
+.dot.standby { background: #c9cdd3; }
 
 #rail h2 {
   margin-top: 16px;
