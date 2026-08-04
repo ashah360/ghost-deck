@@ -171,7 +171,9 @@ def test_playback_controls_and_scrubber(browser: Any) -> None:
     page.context.close()
 
 
-def test_key_click_logs_simulated_deep_link_and_never_navigates(browser: Any) -> None:
+def test_key_click_logs_simulated_deep_link(browser: Any) -> None:
+    # That the click also launches nothing is proven separately by the
+    # navigation-sentinel tests below; the page URL alone cannot show that.
     page, _ = new_page(browser)
     seek(page, 17000)  # slot 1 is completed and unread
     page.click(".agent-key[data-key='0']")
@@ -181,7 +183,6 @@ def test_key_click_logs_simulated_deep_link_and_never_navigates(browser: Any) ->
         "?bcId=bc-00000000-0000-4000-8000-000000000001 [simulated]"
     ) in log
     assert "ack intent uid=demo-uid-01 [simulated]" in log
-    assert page.url.startswith("file://")  # never left the page
 
     seek(page, 1200)  # feed down: presses are logged no-ops
     page.click(".agent-key[data-key='2']")
@@ -238,6 +239,133 @@ def test_reduced_motion_flattens_breathing_in_interactive_mode(browser: Any) -> 
     seek(normal, 4200)
     assert key_data(normal, 0)["lum"] != moving_first  # breath phase advances
     normal.context.close()
+
+
+# -- navigation sentinel: the demo must never attempt to open Cursor ---------------
+
+#: Runs before any page script: traps the escape hatches JavaScript *can*
+#: intercept. ``location.href``/``assign``/``replace`` are unforgeable in
+#: Chromium, so those are caught below at the browser level via CDP
+#: navigation events instead (verified: a ``cursor://`` href assignment
+#: fires ``Page.frameRequestedNavigation`` plus a request event).
+_NAV_TRAP_SCRIPT = """
+(() => {
+  window.__ghostDeckNavAttempts = [];
+  const record = (kind, target) => {
+    window.__ghostDeckNavAttempts.push(kind + " " + target);
+  };
+  window.open = function (url) { record("window.open", String(url)); return null; };
+  try {
+    Location.prototype.assign = function (url) { record("location.assign", String(url)); };
+    Location.prototype.replace = function (url) { record("location.replace", String(url)); };
+  } catch (e) { /* unforgeable in this engine; CDP covers these */ }
+  addEventListener("click", (event) => {
+    const target = event.target;
+    const anchor = target && target.closest ? target.closest("a[href]") : null;
+    if (anchor) record("anchor", anchor.href);
+  }, true);
+})();
+"""
+
+#: Every legitimate URL the page may touch lives under the demo directory.
+_ALLOWED_URI_PREFIX = (Path(__file__).parent.parent / "demo").resolve().as_uri() + "/"
+
+
+class NavigationSentinel:
+    """Records every attempted navigation, request, popup, or protocol
+    launch that is not the demo's own local asset loading."""
+
+    def __init__(self, browser: Any, url: str = DEMO_URL) -> None:
+        self.attempts: list[str] = []
+        self.context = browser.new_context(
+            viewport={"width": 1920, "height": 1080}, device_scale_factor=1
+        )
+        self.context.add_init_script(_NAV_TRAP_SCRIPT)
+        self.page = self.context.new_page()
+        cdp = self.context.new_cdp_session(self.page)
+        cdp.send("Page.enable")
+        cdp.on(
+            "Page.frameRequestedNavigation",
+            lambda event: self._record("cdp-requested-navigation", event.get("url", "")),
+        )
+        cdp.on(
+            "Page.frameScheduledNavigation",
+            lambda event: self._record("cdp-scheduled-navigation", event.get("url", "")),
+        )
+        self.page.on("request", lambda request: self._record("request", request.url))
+        self.page.on("framenavigated", lambda frame: self._record("framenavigated", frame.url))
+        self.page.on("popup", lambda popup: self._record("popup", popup.url))
+        self.page.goto(url)
+        self.page.wait_for_function("() => window.ghostDeckDemo !== undefined")
+        self.page.evaluate("() => window.ghostDeckDemo.ready")
+
+    def _record(self, kind: str, url: str) -> None:
+        if url.startswith(_ALLOWED_URI_PREFIX) or url == "about:blank":
+            return
+        self.attempts.append(f"{kind} {url}")
+
+    def collect(self) -> list[str]:
+        self.page.wait_for_timeout(300)  # CDP/network events arrive async
+        in_page = self.page.evaluate("() => window.__ghostDeckNavAttempts")
+        return self.attempts + [str(line) for line in in_page]
+
+    def close(self) -> None:
+        self.context.close()
+
+
+def test_navigation_sentinel_catches_deliberately_injected_launches(browser: Any) -> None:
+    """Harness self-proof: every escape hatch, deliberately fired, is seen.
+
+    This is what makes the regression below meaningful — with an injected
+    ``window.location.href = 'cursor://...'`` (or window.open, or an anchor
+    click) the sentinel reports it and the empty-attempts assertion would
+    fail.
+    """
+    deep_link = "cursor://anysphere.cursor-deeplink/background-agent?bcId=bc-injected"
+    sentinel = NavigationSentinel(browser)
+    sentinel.page.evaluate(f"() => {{ window.location.href = '{deep_link}'; }}")
+    sentinel.page.evaluate(f"() => {{ window.open('{deep_link}'); }}")
+    sentinel.page.evaluate(
+        "link => { const a = document.createElement('a'); a.href = link;"
+        " document.body.appendChild(a); a.click(); a.remove(); }",
+        deep_link,
+    )
+    attempts = sentinel.collect()
+    sentinel.close()
+    assert any(
+        line.startswith(("cdp-requested-navigation", "cdp-scheduled-navigation", "request"))
+        for line in attempts
+    ), attempts  # the unforgeable location.href path is caught at browser level
+    assert any(line.startswith("window.open") for line in attempts), attempts
+    assert any(line.startswith("anchor") for line in attempts), attempts
+    assert all(deep_link in line for line in attempts), attempts
+
+
+def test_demo_interactions_never_attempt_any_navigation_or_launch(browser: Any) -> None:
+    """The regression itself: a full interaction sweep — presses on running,
+    terminal-unread, acknowledged, and empty keys, presses while the feed is
+    down, dial paging, and playback — produces zero navigation attempts of
+    any kind. Logging is the only effect."""
+    sentinel = NavigationSentinel(browser)
+    page = sentinel.page
+    for at_ms in (1200, 3000, 7000, 17000, 19500, 21500, 26500):
+        page.evaluate("t => window.ghostDeckDemo.seek(t)", at_ms)
+        for key in range(6):
+            page.click(f".agent-key[data-key='{key}']")
+    page.evaluate("t => window.ghostDeckDemo.seek(t)", 17000)
+    page.click(".agent-key[data-key='0']")
+    log_text = page.inner_text("#log")  # read before reset rebuilds the log
+    page.click("#btn-dial-cw")
+    page.click("#btn-dial-press")
+    page.click("#btn-dial-cc")
+    page.click("#btn-play")
+    page.wait_for_timeout(200)
+    page.click("#btn-play")
+    page.click("#btn-reset")
+    attempts = sentinel.collect()
+    sentinel.close()
+    assert attempts == []
+    assert "deep link cursor://" in log_text  # the presses did log their intent
 
 
 def test_selected_frames_hash_identically_across_two_launches() -> None:

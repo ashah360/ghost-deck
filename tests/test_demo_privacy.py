@@ -85,3 +85,37 @@ def test_only_synthetic_session_and_run_ids(path: Path) -> None:
 @pytest.mark.parametrize("path", DEMO_FILES, ids=lambda p: p.name)
 def test_no_secret_looking_blobs(path: Path) -> None:
     assert SECRET_BLOB.findall(path.read_text("utf-8")) == []
+
+
+def test_demo_code_has_no_navigational_call_sites() -> None:
+    """The page code cannot launch anything even in principle.
+
+    Static complement to the browser navigation-sentinel tests: no
+    ``window.open``/location mutation/anchor construction exists anywhere in
+    the hand-written page code, the only ``location`` touch is the read of
+    ``window.location.search``, and ``cursor://`` strings live solely in the
+    generated scenario data, where they are rendered as log text.
+    """
+    js = (DEMO_DIR / "demo.js").read_text("utf-8")
+    for needle in (
+        "window.open",
+        "location.href",
+        "location.assign",
+        "location.replace",
+        "location =",
+        "document.location",
+        "registerProtocolHandler",
+        'createElement("a")',
+        "createElement('a')",
+        "cursor://",
+    ):
+        assert needle not in js, f"demo.js contains {needle!r}"
+    location_touches = set(re.findall(r"[\w$.]*location[\w$.]*", js))
+    assert location_touches == {"window.location.search"}
+
+    html = (DEMO_DIR / "index.html").read_text("utf-8")
+    assert "<a " not in html and "<a>" not in html
+    assert "cursor://" not in html and "window.open" not in html
+
+    css = (DEMO_DIR / "demo.css").read_text("utf-8")
+    assert "url(" not in css and "cursor://" not in css

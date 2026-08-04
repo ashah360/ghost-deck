@@ -47,7 +47,11 @@ from .scenario import (
 WIDTH = 1920
 HEIGHT = 1080
 GIF_WIDTH = 800
+#: The GIF keeps the 16:9 frame, so the height follows from the width.
+GIF_HEIGHT = GIF_WIDTH * HEIGHT // WIDTH
 GIF_FPS = 10
+#: How far the container-reported duration may drift from the frame math.
+DURATION_TOLERANCE_S = 0.5
 
 #: Well-known executable names for a locally installed Chromium/Chrome.
 BROWSER_CANDIDATES = (
@@ -282,7 +286,22 @@ def verify_mp4(path: Path, expected_frames: int) -> str:
     )
 
 
+def _reported_duration(report: dict[str, object], stream: dict[str, object]) -> float:
+    """The stream's duration, falling back to the container's."""
+    value = stream.get("duration")
+    if value is None:
+        container = report.get("format")
+        if isinstance(container, dict):
+            value = container.get("duration")
+    try:
+        return float(str(value))
+    except (TypeError, ValueError):
+        return 0.0
+
+
 def verify_gif(path: Path, duration_ms: int) -> str:
+    """ffprobe-verify the GIF: codec, exact dimensions, exact frame rate,
+    frame count, bounded duration, and the absence of any audio stream."""
     report = probe(path)
     stream = _video_stream(report)
     problems: list[str] = []
@@ -290,14 +309,83 @@ def verify_gif(path: Path, duration_ms: int) -> str:
         problems.append(f"codec {stream.get('codec_name')!r} != gif")
     if stream.get("width") != GIF_WIDTH:
         problems.append(f"width {stream.get('width')!r} != {GIF_WIDTH}")
+    if stream.get("height") != GIF_HEIGHT:
+        problems.append(f"height {stream.get('height')!r} != {GIF_HEIGHT}")
+    if stream.get("avg_frame_rate") != f"{GIF_FPS}/1":
+        problems.append(f"frame rate {stream.get('avg_frame_rate')!r} != {GIF_FPS}/1")
     frames = int(str(stream.get("nb_read_frames", 0)))
-    expected = round(duration_ms / 1000 * GIF_FPS)
-    if abs(frames - expected) > 2:
-        problems.append(f"frames {frames} != ~{expected}")
+    expected_frames = round(duration_ms / 1000 * GIF_FPS)
+    if abs(frames - expected_frames) > 2:
+        problems.append(f"frames {frames} != ~{expected_frames}")
+    duration = _reported_duration(report, stream)
+    expected_duration = duration_ms / 1000
+    if abs(duration - expected_duration) > DURATION_TOLERANCE_S:
+        problems.append(f"duration {duration:.2f}s != ~{expected_duration:.2f}s")
+    streams = report.get("streams")
+    assert isinstance(streams, list)
+    if any(isinstance(s, dict) and s.get("codec_type") == "audio" for s in streams):
+        problems.append("unexpected audio stream")
     if problems:
         raise ExportError(f"{path.name}: " + "; ".join(problems))
-    height = stream.get("height")
-    return f"{path.name}: gif {GIF_WIDTH}x{height} {GIF_FPS}fps {frames} frames"
+    return (
+        f"{path.name}: gif {GIF_WIDTH}x{GIF_HEIGHT} {GIF_FPS}fps "
+        f"{frames} frames {duration:.2f}s, no audio"
+    )
+
+
+def parse_gif_header(path: Path) -> tuple[int, int, int]:
+    """Width, height, and frame count parsed straight from the GIF bytes.
+
+    An ffmpeg-independent cross-check: the header magic, the logical screen
+    descriptor, and a walk of every image-descriptor block.
+    """
+    data = path.read_bytes()
+    if data[:6] != b"GIF89a":
+        raise ExportError(f"{path.name}: not a GIF89a file")
+    width = int.from_bytes(data[6:8], "little")
+    height = int.from_bytes(data[8:10], "little")
+    frames = 0
+    try:
+        index = 13
+        if data[10] & 0x80:  # global colour table
+            index += 3 * (2 ** ((data[10] & 0b111) + 1))
+        while index < len(data):
+            block = data[index]
+            if block == 0x2C:  # image descriptor
+                frames += 1
+                index += 9
+                if data[index] & 0x80:  # local colour table
+                    index += 3 * (2 ** ((data[index] & 0b111) + 1))
+                index += 2  # descriptor flag byte + LZW minimum code size
+                while data[index] != 0:
+                    index += 1 + data[index]
+                index += 1
+            elif block == 0x21:  # extension
+                index += 2
+                while data[index] != 0:
+                    index += 1 + data[index]
+                index += 1
+            elif block == 0x3B:  # trailer
+                break
+            else:
+                raise ExportError(f"{path.name}: unexpected GIF block 0x{block:02x}")
+    except IndexError:
+        raise ExportError(f"{path.name}: truncated GIF data") from None
+    return width, height, frames
+
+
+def validate_gif_bytes(path: Path, duration_ms: int) -> str:
+    """Independently confirm the encoded GIF's dimensions and frame count."""
+    width, height, frames = parse_gif_header(path)
+    problems: list[str] = []
+    if (width, height) != (GIF_WIDTH, GIF_HEIGHT):
+        problems.append(f"dimensions {width}x{height} != {GIF_WIDTH}x{GIF_HEIGHT}")
+    expected_frames = round(duration_ms / 1000 * GIF_FPS)
+    if abs(frames - expected_frames) > 2:
+        problems.append(f"frames {frames} != ~{expected_frames}")
+    if problems:
+        raise ExportError(f"{path.name}: " + "; ".join(problems))
+    return f"{path.name}: GIF89a {width}x{height}, {frames} frames (independent byte parse)"
 
 
 def _sha256(path: Path) -> str:
@@ -332,6 +420,7 @@ def run_export(
 
     progress(verify_mp4(mp4_path, frame_count))
     progress(verify_gif(gif_path, duration_ms))
+    progress(validate_gif_bytes(gif_path, duration_ms))
     progress(f"{sheet_path.name}: 2x2 grid of frames {picks}")
     for pick in picks:
         frame = frames_dir / f"frame_{pick:05d}.png"
