@@ -13,10 +13,13 @@ Schema invariants enforced at the database level:
 - slots are >= 1 and ``unread`` is a strict boolean.
 
 Migrations are a small ordered list keyed off ``PRAGMA user_version``; no
-framework. Each migration runs under ``BEGIN IMMEDIATE`` with the version
-rechecked inside the transaction, so concurrent first opens serialize
-cleanly. In production the database lives outside ``~/.hermes`` (see
-:func:`default_state_path`); tests inject temporary paths.
+framework. Connection initialization (the WAL switch plus migrations) is
+serialized across concurrent opens by a blocking ``flock`` on a sidecar
+lock file, because SQLite's busy handler does not cover the journal-mode
+transition; each migration additionally runs under ``BEGIN IMMEDIATE``
+with the version rechecked inside the transaction. In production the
+database lives outside ``~/.hermes`` (see :func:`default_state_path`);
+tests inject temporary paths.
 
 The database's parent directory is treated as Deck-owned private state:
 :meth:`DeckStore.open` enforces ``0700`` on it and ``0600`` on the database
@@ -26,6 +29,7 @@ database file's mode, and the private directory covers them regardless.
 
 from __future__ import annotations
 
+import fcntl
 import json
 import os
 import sqlite3
@@ -169,15 +173,29 @@ class DeckStore:
         fd = os.open(db_path, os.O_RDWR | os.O_CREAT, 0o600)
         os.close(fd)
         os.chmod(db_path, 0o600)
-        conn = sqlite3.connect(str(db_path), timeout=5.0, isolation_level=None)
-        conn.row_factory = sqlite3.Row
-        # busy_timeout must be in place before the WAL switch so concurrent
-        # opens wait for the journal-mode lock instead of failing.
-        conn.execute("PRAGMA busy_timeout=5000")
-        conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
-        store = cls(conn)
-        store._migrate()
+        # Serialize connection initialization across concurrent opens with a
+        # blocking advisory lock. SQLite's busy handler does NOT cover the
+        # rollback->WAL journal-mode transition: that switch takes an
+        # exclusive pager lock on a lock-upgrade path that returns
+        # SQLITE_BUSY immediately (deadlock avoidance), so simultaneous
+        # first opens intermittently fail regardless of busy_timeout. The
+        # flock is released automatically when the descriptor closes, even
+        # on crash, and lives inside the 0700 state directory.
+        lock_path = db_path.with_name(db_path.name + ".init-lock")
+        lock_fd = os.open(lock_path, os.O_RDWR | os.O_CREAT, 0o600)
+        try:
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            conn = sqlite3.connect(str(db_path), timeout=5.0, isolation_level=None)
+            conn.row_factory = sqlite3.Row
+            # busy_timeout still matters for runtime write contention; set it
+            # before any statement that can take locks.
+            conn.execute("PRAGMA busy_timeout=5000")
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            store = cls(conn)
+            store._migrate()
+        finally:
+            os.close(lock_fd)
         return store
 
     def close(self) -> None:
