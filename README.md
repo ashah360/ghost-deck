@@ -4,26 +4,6 @@ A physical dashboard for Cursor sessions dispatched through Ghost/Hermes, projec
 
 Ghost Deck is a standalone companion. It does not modify `ghost_cursor` or Hermes core.
 
-## Install
-
-This is a source release installed directly from GitHub — Ghost Deck is not published on PyPI. Installs use [uv](https://docs.astral.sh/uv/).
-
-On the Mac (renderer, watchdog, doctor), install the release tag as an isolated tool. `uv tool install` builds the package into its own private environment and puts a single `ghost-deck` executable on your PATH, and pinning the tag makes the install reproducible:
-
-```bash
-uv tool install "ghost-deck[mac] @ git+https://github.com/ashah360/ghost-deck.git@v0.5.0"
-```
-
-Equivalent from a local checkout:
-
-```bash
-git clone https://github.com/ashah360/ghost-deck.git && cd ghost-deck
-git checkout v0.5.0
-uv tool install '.[mac]'
-```
-
-On the serving host, and for development, work from a checkout instead — `uv sync --extra dev`, then `uv run ghost-deck ...`, as shown in the sections below.
-
 ## Status
 
 Design approved. Feasibility verified on a Codex Micro running firmware v0.6.1 over USB:
@@ -89,8 +69,7 @@ uv run ghost-deck snapshot --state "$(mktemp -d)/deck.sqlite3"
 The Mac client is macOS-only (`ghost-deck mac` refuses any other platform before touching the network or the pad) and needs the `mac` extra, which pins the physically verified FreeMicro 0.5.0 transport:
 
 ```bash
-uv tool install "ghost-deck[mac] @ git+https://github.com/ashah360/ghost-deck.git@v0.5.0"
-# or on a checkout: uv sync --extra mac
+pip install 'ghost-deck[mac]'          # or: uv sync --extra mac on a checkout
 ```
 
 For a manual development run, forward the server's loopback port yourself, copy the server's token file to the Mac, and start the client (the production install below supervises the forward for you):
@@ -134,10 +113,10 @@ The production shape adds three pieces to the client, all verified end to end wi
 
 ### Install runbook
 
-1. Install with the Mac extra, pinned to the release tag (see [Install](#install) — an isolated executable, no venv to manage):
+1. Install with the Mac extra:
 
 ```bash
-uv tool install "ghost-deck[mac] @ git+https://github.com/ashah360/ghost-deck.git@v0.5.0"
+pipx install 'ghost-deck[mac]'        # or pip install 'ghost-deck[mac]' in a dedicated venv
 ```
 
 2. Trust the host key and prove key auth, once, interactively. The LaunchAgent runs ssh in `BatchMode` and must never prompt — if this command asks for a password, set up key authentication first:
@@ -233,4 +212,4 @@ uv run pytest
 
 ## Design
 
-[`AGENTS.md`](AGENTS.md) is the governing architecture and engineering contract for this repository: the product invariants, the complexity budget, and the toolchain quality gates. Implementation must not drift from it.
+The canonical design specification is maintained in Notion under Design Docs & Plans. The governing invariants are duplicated in `AGENTS.md` so implementation cannot drift from them.

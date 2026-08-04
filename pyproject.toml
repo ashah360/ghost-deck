@@ -10,24 +10,10 @@ readme = "README.md"
 requires-python = ">=3.11"
 license = { file = "LICENSE" }
 authors = [{ name = "Arman" }]
-classifiers = [
-  "Development Status :: 4 - Beta",
-  "License :: OSI Approved :: MIT License",
-  "Operating System :: OS Independent",
-  "Programming Language :: Python :: 3",
-  "Programming Language :: Python :: 3.11",
-  "Programming Language :: Python :: 3.12",
-  "Programming Language :: Python :: 3.13",
-]
 dependencies = [
   "aiohttp>=3.12,<4",
   "pydantic>=2.12,<3",
 ]
-
-[project.urls]
-Homepage = "https://github.com/ashah360/ghost-deck"
-Repository = "https://github.com/ashah360/ghost-deck"
-Issues = "https://github.com/ashah360/ghost-deck/issues"
 
 [project.scripts]
 ghost-deck = "ghost_deck.cli:main"
