@@ -433,7 +433,7 @@ def build_scenario() -> ScenarioDocument:
     )
 
     return ScenarioDocument(
-        schema_id=SCHEMA_ID,
+        schema=SCHEMA_ID,
         device="Codex Micro",
         title="Ghost Deck demo",
         protocol_version=PROTOCOL_VERSION,

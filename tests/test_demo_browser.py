@@ -1,0 +1,263 @@
+"""Browser tests for the demo page: real Chromium/Chrome over file://.
+
+Skipped cleanly when no local Chromium/Chrome executable exists; on a dev
+machine with one installed these run headlessly and verify the whole page
+contract: zero console errors, the ``window.ghostDeckDemo`` API, exact
+colours/effects at known timeline positions, the interactive controls and
+log, reduced-motion behaviour, and byte-identical rendered frames across two
+separate browser launches.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import threading
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from ghost_deck.demo.export import _DETERMINISM_ARGS, find_browser, frame_timestamps_ms
+
+playwright_sync = pytest.importorskip("playwright.sync_api")
+
+BROWSER_PATH = find_browser()
+pytestmark = pytest.mark.skipif(
+    BROWSER_PATH is None, reason="no local Chromium/Chrome executable found"
+)
+
+DEMO_URL = (Path(__file__).parent.parent / "demo" / "index.html").resolve().as_uri()
+
+
+@pytest.fixture(scope="module")
+def browser() -> Iterator[Any]:
+    with playwright_sync.sync_playwright() as playwright:
+        launched = playwright.chromium.launch(
+            executable_path=BROWSER_PATH, headless=True, args=_DETERMINISM_ARGS
+        )
+        yield launched
+        launched.close()
+
+
+def new_page(browser: Any, *, url: str = DEMO_URL, **context_kwargs: Any) -> tuple[Any, list[str]]:
+    context = browser.new_context(
+        viewport={"width": 1920, "height": 1080}, device_scale_factor=1, **context_kwargs
+    )
+    page = context.new_page()
+    errors: list[str] = []
+    page.on(
+        "console",
+        lambda message: errors.append(message.text) if message.type == "error" else None,
+    )
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(url)
+    page.wait_for_function("() => window.ghostDeckDemo !== undefined")
+    page.evaluate("() => window.ghostDeckDemo.ready")
+    return page, errors
+
+
+def seek(page: Any, ms: float) -> None:
+    page.evaluate("t => window.ghostDeckDemo.seek(t)", ms)
+
+
+def key_data(page: Any, key: int) -> dict[str, str]:
+    data = page.evaluate(
+        "k => ({...document.querySelector(`.agent-key[data-key='${k}']`).dataset})", key
+    )
+    return {str(name): str(value) for name, value in data.items()}
+
+
+def test_local_load_and_full_sweep_produce_zero_console_errors(browser: Any) -> None:
+    page, errors = new_page(browser)
+    step_times = page.evaluate("() => window.GHOST_DECK_SCENARIO.steps.map(s => s.at_ms)")
+    for at_ms in step_times:
+        seek(page, at_ms)
+        seek(page, at_ms + 900)
+    page.click("#btn-play")
+    page.wait_for_timeout(200)
+    page.click("#btn-play")
+    page.click(".agent-key[data-key='0']")
+    page.click("#btn-dial-cw")
+    page.click("#btn-reset")
+    assert errors == []
+    page.context.close()
+
+
+def test_ready_duration_and_deterministic_seek(browser: Any) -> None:
+    page, _ = new_page(browser, url=DEMO_URL + "?export=1")
+    assert page.evaluate("() => window.ghostDeckDemo.durationMs") == 30000
+    assert page.evaluate("() => document.body.classList.contains('export')")
+    seek(page, 7000)
+    first = key_data(page, 0)
+    seek(page, 26500)
+    seek(page, 7000)
+    assert key_data(page, 0) == first
+    assert page.evaluate("() => document.getElementById('stage').dataset.ms") == "7000"
+    page.context.close()
+
+
+def test_colors_and_effects_track_the_real_renderer(browser: Any) -> None:
+    page, _ = new_page(browser, url=DEMO_URL + "?export=1")
+
+    seek(page, 1200)  # link down: synchronized amber breath
+    for key in range(6):
+        data = key_data(page, key)
+        assert data["color"] == "#FF6D00"
+        assert data["effect"] == "shallow-breath"
+    assert page.inner_text("#link-text") == "link down"
+    assert page.inner_text("#revision-text") == "\u2014"
+
+    seek(page, 3000)  # connected, empty: very dim breathing white
+    data = key_data(page, 0)
+    assert (data["color"], data["effect"], data["brightness"]) == (
+        "#FFFFFF",
+        "shallow-breath",
+        "0.1",
+    )
+
+    seek(page, 5000)  # sticky slot 1, assigned idle: brighter solid white
+    data = key_data(page, 0)
+    assert (data["color"], data["effect"], data["lum"]) == ("#FFFFFF", "solid", "1.0000")
+
+    seek(page, 7000)  # running blue
+    assert key_data(page, 0)["color"] == "#304FFE"
+
+    seek(page, 17000)  # outcomes: green / red / amber, all unread
+    assert [key_data(page, k)["color"] for k in range(3)] == ["#00FF4C", "#FF0033", "#FF6D00"]
+
+    seek(page, 19500)  # acknowledged terminal dims
+    data = key_data(page, 0)
+    assert (data["color"], data["brightness"], data["lum"]) == ("#00FF4C", "0.25", "0.2500")
+
+    seek(page, 23000)  # dial moved to bank 1
+    assert page.inner_text("#bank-text") == "Agents 7-12"
+    assert key_data(page, 0)["color"] == "#304FFE"
+    assert key_data(page, 0)["slot"] == "7"
+
+    seek(page, 26500)  # network loss
+    assert page.inner_text("#link-text") == "link down"
+    assert key_data(page, 3)["color"] == "#FF6D00"
+
+    seek(page, 29000)  # reconnect: latest full bank
+    assert page.inner_text("#bank-text") == "Agents 1-6"
+    assert page.inner_text("#revision-text") == "10"
+    assert key_data(page, 0)["lum"] == "0.2500"
+    page.context.close()
+
+
+def test_playback_controls_and_scrubber(browser: Any) -> None:
+    page, _ = new_page(browser)
+    assert page.inner_text("#btn-play") == "Play"
+    page.click("#btn-play")
+    assert page.inner_text("#btn-play") == "Pause"
+    page.wait_for_timeout(300)
+    page.click("#btn-play")
+    ms = int(page.evaluate("() => document.getElementById('stage').dataset.ms"))
+    assert ms > 0
+    page.wait_for_timeout(150)
+    assert int(page.evaluate("() => document.getElementById('stage').dataset.ms")) == ms
+    page.evaluate(
+        "() => { const s = document.getElementById('scrubber');"
+        " s.value = '12500'; s.dispatchEvent(new Event('input')); }"
+    )
+    assert page.evaluate("() => document.getElementById('stage').dataset.ms") == "12500"
+    page.click("#btn-reset")
+    assert page.evaluate("() => document.getElementById('stage').dataset.ms") == "0"
+    assert page.inner_text("#btn-play") == "Play"
+    page.context.close()
+
+
+def test_key_click_logs_simulated_deep_link_and_never_navigates(browser: Any) -> None:
+    page, _ = new_page(browser)
+    seek(page, 17000)  # slot 1 is completed and unread
+    page.click(".agent-key[data-key='0']")
+    log = page.inner_text("#log")
+    assert (
+        "deep link cursor://anysphere.cursor-deeplink/background-agent"
+        "?bcId=bc-00000000-0000-4000-8000-000000000001 [simulated]"
+    ) in log
+    assert "ack intent uid=demo-uid-01 [simulated]" in log
+    assert page.url.startswith("file://")  # never left the page
+
+    seek(page, 1200)  # feed down: presses are logged no-ops
+    page.click(".agent-key[data-key='2']")
+    assert "key 3: press ignored - feed down" in page.inner_text("#log")
+    page.context.close()
+
+
+def test_dial_buttons_page_through_resolved_banks(browser: Any) -> None:
+    page, _ = new_page(browser)
+    seek(page, 21500)  # two banks exist, scripted bank 0
+    assert page.inner_text("#bank-text") == "Agents 1-6"
+    page.click("#btn-dial-cw")
+    assert page.inner_text("#bank-text") == "Agents 7-12"
+    assert key_data(page, 0)["slot"] == "7"
+    assert "dial: bank 1 (Agents 7-12)" in page.inner_text("#log")
+    page.click("#btn-dial-press")
+    assert page.inner_text("#bank-text") == "Agents 1-6"
+    assert key_data(page, 0)["slot"] == "1"
+    page.context.close()
+
+
+def test_reduced_motion_flattens_breathing_in_interactive_mode(browser: Any) -> None:
+    reduced, _ = new_page(browser, reduced_motion="reduce")
+    assert reduced.evaluate("() => document.body.classList.contains('reduced-motion')")
+    seek(reduced, 3000)
+    first = key_data(reduced, 0)["lum"]
+    seek(reduced, 4200)
+    assert key_data(reduced, 0)["lum"] == first  # no pulse under reduced motion
+    reduced.context.close()
+
+    normal, _ = new_page(browser)
+    seek(normal, 3000)
+    moving_first = key_data(normal, 0)["lum"]
+    seek(normal, 4200)
+    assert key_data(normal, 0)["lum"] != moving_first  # breath phase advances
+    normal.context.close()
+
+
+def test_selected_frames_hash_identically_across_two_launches() -> None:
+    """Two consecutive, fully separate browser runs render identical bytes."""
+    sample_indexes = (30, 372, 706, 899)
+    timestamps = frame_timestamps_ms(30000)
+
+    def run_once() -> list[str]:
+        digests = []
+        with playwright_sync.sync_playwright() as playwright:
+            launched = playwright.chromium.launch(
+                executable_path=BROWSER_PATH, headless=True, args=_DETERMINISM_ARGS
+            )
+            context = launched.new_context(
+                viewport={"width": 1920, "height": 1080}, device_scale_factor=1
+            )
+            page = context.new_page()
+            page.goto(DEMO_URL + "?export=1")
+            page.wait_for_function("() => window.ghostDeckDemo !== undefined")
+            page.evaluate("() => window.ghostDeckDemo.ready")
+            for index in sample_indexes:
+                seek(page, timestamps[index])
+                digests.append(hashlib.sha256(page.screenshot()).hexdigest())
+            launched.close()
+        return digests
+
+    def run_isolated() -> list[str]:
+        # Each run gets its own thread: a fresh Playwright driver and event
+        # loop, fully independent of the module fixture's sync context.
+        result: list[list[str]] = []
+        failure: list[BaseException] = []
+
+        def target() -> None:
+            try:
+                result.append(run_once())
+            except BaseException as exc:  # surfaced below on the test thread
+                failure.append(exc)
+
+        thread = threading.Thread(target=target, name="demo-determinism-run")
+        thread.start()
+        thread.join()
+        if failure:
+            raise failure[0]
+        return result[0]
+
+    assert run_isolated() == run_isolated()

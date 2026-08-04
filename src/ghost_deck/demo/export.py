@@ -321,7 +321,9 @@ def run_export(
     for pick in picks:
         frame = frames_dir / f"frame_{pick:05d}.png"
         progress(f"  frame_{pick:05d}.png sha256={_sha256(frame)[:16]}...")
-    progress(f"mp4 {mp4_path.stat().st_size / 1e6:.1f} MB, gif {gif_path.stat().st_size / 1e6:.1f} MB")
+    mp4_mb = mp4_path.stat().st_size / 1e6
+    gif_mb = gif_path.stat().st_size / 1e6
+    progress(f"mp4 {mp4_mb:.1f} MB, gif {gif_mb:.1f} MB")
     return frame_count
 
 
