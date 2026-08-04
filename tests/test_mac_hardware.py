@@ -11,6 +11,7 @@ No real hardware is ever touched: the IOKit transport is never imported.
 from __future__ import annotations
 
 import copy
+import logging
 import threading
 import time
 from collections import deque
@@ -37,7 +38,9 @@ from ghost_deck.mac.hardware import (
     PadEventKind,
     decode_pad_event,
     ensure_agent_key_write,
+    frame_signature,
     load_freemicro_seam,
+    sanitize_status_index,
 )
 
 # -- fakes ------------------------------------------------------------------------
@@ -47,11 +50,22 @@ class FakeDeviceError(Exception):
     """Stands in for FreeMicro's DeviceError; our code must not depend on it."""
 
 
+#: What the physically verified pad reports: firmware 0.6.1 with Layer 2
+#: active. Extra fields model the raw payload the adapter must never dump.
+DEFAULT_STATUS: dict[str, Any] = {
+    "fw": "0.6.1",
+    "transport": "USB",
+    "profile_index": 0,
+    "layer_index": 2,
+}
+
+
 class FakeDevice:
     transport = "USB"
 
-    def __init__(self, *, self_test_ok: bool = True) -> None:
+    def __init__(self, *, self_test_ok: bool = True, status: dict[str, Any] | None = None) -> None:
         self.self_test_ok = self_test_ok
+        self.status = DEFAULT_STATUS if status is None else status
         self.fail_sends = False
         self.calls: list[str] = []
         self.sent: list[dict[str, Any]] = []
@@ -72,7 +86,7 @@ class FakeDevice:
 
     def self_test(self, timeout: float = 2.0) -> dict[str, Any] | None:
         self.calls.append("self_test")
-        return {"fw": "0.6.1", "transport": self.transport} if self.self_test_ok else None
+        return copy.deepcopy(self.status) if self.self_test_ok else None
 
     def request_stop(self) -> None:
         self.stop_requests += 1
@@ -201,7 +215,13 @@ def wait_for(predicate: Callable[[], object], timeout: float = 5.0) -> None:
 def expected_message(frames: tuple[LedFrame, ...]) -> dict[str, Any]:
     message: dict[str, Any] = fm_lighting.thstatus_message(
         fm_lighting.thread_entry(
-            index, frame.color, frame.effect.value, frame.brightness, frame.speed
+            index,
+            frame.color,
+            frame.effect.value,
+            frame.brightness,
+            frame.speed,
+            sync_keys=False,
+            sync_ambient=False,
         )
         for index, frame in enumerate(frames)
     )
@@ -273,13 +293,35 @@ def test_first_paint_is_the_exact_verified_thstatus_payload(rig: PadRig) -> None
 
     wait_for(lambda: device.sent)
     # Running pulses: the firmware-safe shallow-breath effect (6) at the
-    # vendor's selected-thread cadence 0.4, full target brightness.
-    running_entry = {"id": 0, "c": 0x304FFE, "b": 1.0, "e": 6, "s": 0.4}
-    empty_entry = {"c": 0xFFFFFF, "b": 0.1, "e": 6, "s": 0.25}
+    # vendor's selected-thread cadence 0.4, full target brightness. Every
+    # entry carries the explicit sk/sa zeros that refuse vendor sync.
+    running_entry = {"id": 0, "c": 0x304FFE, "b": 1.0, "e": 6, "s": 0.4, "sk": 0, "sa": 0}
+    empty_entry = {"c": 0xFFFFFF, "b": 0.1, "e": 6, "s": 0.25, "sk": 0, "sa": 0}
     assert device.sent[0] == {
         "m": "v.oai.thstatus",
         "p": [running_entry] + [{"id": index, **empty_entry} for index in range(1, 6)],
     }
+
+
+def test_every_wire_entry_explicitly_refuses_vendor_sync(rig: PadRig) -> None:
+    """Startup paint, repaint and the cleanup restore must all carry the
+    exact integer zeros ``sk: 0`` / ``sa: 0`` in every entry — omitting the
+    flags is not enough, because stale firmware sync state (from any earlier
+    ``sync_keys=True`` writer) is not reliably cleared by omission."""
+    rig.pad.show(RUNNING_BOARD)
+    device = rig.connect(FakeDevice())
+    wait_for(lambda: device.sent)
+
+    rig.pad.show(EMPTY_BOARD)  # a real repaint after startup
+    wait_for(lambda: len(device.sent) >= 2)
+    assert rig.pad.stop(timeout=5.0) is True  # the cleanup restore-to-white
+
+    assert len(device.sent) == 3
+    for message in device.sent:
+        assert len(message["p"]) == KEYS_PER_BANK
+        for entry in message["p"]:
+            assert entry["sk"] == 0 and not isinstance(entry["sk"], bool)
+            assert entry["sa"] == 0 and not isinstance(entry["sa"], bool)
 
 
 def test_latest_frame_handoff_keeps_only_the_newest(rig: PadRig) -> None:
@@ -407,7 +449,10 @@ def test_stop_restores_all_six_keys_to_factory_white(rig: PadRig) -> None:
 
     assert device.sent[-1] == {
         "m": "v.oai.thstatus",
-        "p": [{"id": index, "c": 0xFFFFFF, "b": 1.0, "e": 1, "s": 0.0} for index in range(6)],
+        "p": [
+            {"id": index, "c": 0xFFFFFF, "b": 1.0, "e": 1, "s": 0.0, "sk": 0, "sa": 0}
+            for index in range(6)
+        ],
     }
     assert rig.pad.cleanup_restored is True
     assert rig.seam.closed == 1
@@ -453,10 +498,97 @@ def test_show_requires_exactly_six_frames(rig: PadRig) -> None:
         rig.pad.show((EMPTY_FRAME,) * 5)
 
 
+# -- live terminal proof: sanitized status and paint-signature logs ------------------
+
+
+def hardware_messages(caplog: pytest.LogCaptureFixture) -> list[str]:
+    return [
+        record.getMessage() for record in caplog.records if record.name == "ghost_deck.mac.hardware"
+    ]
+
+
+def test_connect_logs_sanitized_profile_and_layer(
+    rig: PadRig, caplog: pytest.LogCaptureFixture
+) -> None:
+    """The INFO connect line proves the pad's live profile/layer setting
+    (physical repro: Layer 2 active) without dumping raw device.status."""
+    status = {
+        "fw": "0.6.1",
+        "transport": "USB",
+        "profile_index": 1,
+        "layer_index": 2,
+        "uptime_ms": 123456,
+    }
+    with caplog.at_level(logging.INFO, logger="ghost_deck.mac.hardware"):
+        rig.connect(FakeDevice(status=status))
+        wait_for(lambda: rig.links == [True])
+
+    messages = hardware_messages(caplog)
+    assert "pad connected over USB; device.status OK (profile_index=1, layer_index=2)" in messages
+    # Sanitized means sanitized: nothing but the two indices leaves the reply.
+    for leak in ("0.6.1", "uptime", "fw"):
+        assert not any(leak in message for message in messages)
+
+
+def test_connect_logs_unknown_for_missing_or_bogus_indices(
+    rig: PadRig, caplog: pytest.LogCaptureFixture
+) -> None:
+    with caplog.at_level(logging.INFO, logger="ghost_deck.mac.hardware"):
+        rig.connect(FakeDevice(status={"fw": "0.6.1", "layer_index": True}))
+        wait_for(lambda: rig.links == [True])
+
+    assert (
+        "pad connected over USB; device.status OK (profile_index=unknown, layer_index=unknown)"
+        in hardware_messages(caplog)
+    )
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (0, 0),
+        (2, 2),
+        (None, "unknown"),  # field absent from device.status
+        (True, "unknown"),  # bool is not a firmware index
+        (False, "unknown"),
+        ("2", "unknown"),
+        ({"nested": 2}, "unknown"),
+        (2.0, "unknown"),
+    ],
+)
+def test_sanitize_status_index(value: object, expected: int | str) -> None:
+    assert sanitize_status_index(value) == expected
+
+
+def test_frame_signature_is_colors_effects_brightness_only() -> None:
+    running = "#304FFE/shallow-breath/b1.00"
+    empty = "#FFFFFF/shallow-breath/b0.10"
+    assert frame_signature(RUNNING_BOARD) == " ".join([running] + [empty] * 5)
+
+
+def test_paint_logs_exactly_one_signature_line_per_device_write(
+    rig: PadRig, caplog: pytest.LogCaptureFixture
+) -> None:
+    """'device write returned' fires once per actual transport write; the
+    dedup of unchanged frames means no periodic spam ever reaches the log."""
+    with caplog.at_level(logging.INFO, logger="ghost_deck.mac.hardware"):
+        device = rig.connect(FakeDevice())
+        rig.pad.show(RUNNING_BOARD)
+        wait_for(lambda: device.sent)
+
+        ticks_after_paint = rig.seam.ticks
+        rig.pad.show(RUNNING_BOARD)  # identical frame: deduped, no write, no log
+        wait_for(lambda: rig.seam.ticks >= ticks_after_paint + 25)
+
+    paint_lines = [m for m in hardware_messages(caplog) if "device write returned" in m]
+    assert paint_lines == [f"device write returned: {frame_signature(RUNNING_BOARD)}"]
+    assert len(device.sent) == 1
+
+
 # -- the fail-closed write seam ------------------------------------------------------
 
 
-GOOD_ENTRY = {"id": 0, "c": 0xFFFFFF, "b": 1.0, "e": 1, "s": 0.0}
+GOOD_ENTRY = {"id": 0, "c": 0xFFFFFF, "b": 1.0, "e": 1, "s": 0.0, "sk": 0, "sa": 0}
 
 
 def good_message() -> dict[str, Any]:
@@ -485,8 +617,20 @@ def test_validator_accepts_the_exact_allowed_shape() -> None:
         lambda msg: msg["p"][0].update(id=-1),
         lambda msg: msg["p"][0].update(id=True),
         lambda msg: msg["p"][0].pop("id"),
-        lambda msg: msg["p"][0].update(sk=1),  # no sync-keys writes
-        lambda msg: msg["p"][0].update(sa=1),  # no sync-ambient writes
+        # The explicit sync refusal: sk/sa must each be exactly the integer
+        # 0. Enabling sync, omitting a flag, or sneaking a boolean through
+        # (bool is an int subclass) all fail closed.
+        lambda msg: msg["p"][0].update(sk=1),  # never grant key sync
+        lambda msg: msg["p"][0].update(sa=1),  # never grant ambient sync
+        lambda msg: msg["p"][0].pop("sk"),  # omission does not clear firmware state
+        lambda msg: msg["p"][0].pop("sa"),
+        lambda msg: msg["p"][0].update(sk=True),
+        lambda msg: msg["p"][0].update(sa=True),
+        lambda msg: msg["p"][0].update(sk=False),  # int 0, not bool False
+        lambda msg: msg["p"][0].update(sa=False),
+        lambda msg: msg["p"][0].update(sk=0.0),
+        lambda msg: msg["p"][0].update(sa="0"),
+        lambda msg: msg["p"][0].update(sk=None),
         lambda msg: msg["p"][0].update(c=0x1FFFFFF),
         lambda msg: msg["p"][0].update(c="white"),
         lambda msg: msg["p"][0].update(e=0),  # off is not a status this client emits
