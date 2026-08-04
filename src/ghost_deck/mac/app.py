@@ -51,6 +51,8 @@ from .board import (
 )
 from .feed import DEFAULT_STALE_AFTER, SnapshotFeed, make_client_session
 from .hardware import CodexMicroPad, FreeMicroSeam, PadEvent, PadEventKind
+from .health import ClientState, HealthPublisher
+from .tunnel import SshTunnel
 
 _LOG = logging.getLogger("ghost_deck.mac.app")
 
@@ -89,10 +91,14 @@ class MacDeckClient:
         bank_store: BankStore,
         navigator: CursorNavigator | None = None,
         stale_after: float = DEFAULT_STALE_AFTER,
+        health: HealthPublisher | None = None,
+        tunnel: SshTunnel | None = None,
     ) -> None:
         self._session = session
         self._hardware = hardware
         self._bank_store = bank_store
+        self._health = health
+        self._tunnel = tunnel
         self._navigator = navigator if navigator is not None else CursorNavigator()
         self._feed = SnapshotFeed(server_url, token, self, stale_after=stale_after)
         self._acks = AckSender(server_url, token, session)
@@ -114,12 +120,22 @@ class MacDeckClient:
         """Run until :meth:`request_stop`; always unwinds in order."""
         self._loop = asyncio.get_running_loop()
         _LOG.info("starting on bank %d (%s)", self._bank, bank_label(self._bank))
+        if self._health is not None:
+            self._health.set_bank(self._bank, bank_label(self._bank))
+            self._health.set_client(ClientState.RUNNING)
         self._repaint()  # the pad shows the link-down overlay until proven live
         self._hardware.start(
             on_event=self._pad_event_from_thread,
             on_link=self._pad_link_from_thread,
             on_exit=self._pad_exit_from_thread,
         )
+        heartbeat_task: asyncio.Task[None] | None = None
+        if self._health is not None:
+            heartbeat_task = asyncio.create_task(self._health.run(), name="deck-mac-health")
+        tunnel_task: asyncio.Task[None] | None = None
+        if self._tunnel is not None:
+            tunnel_task = asyncio.create_task(self._tunnel.run(), name="deck-mac-tunnel")
+            tunnel_task.add_done_callback(self._tunnel_task_finished)
         feed_task = asyncio.create_task(self._feed.run(self._session), name="deck-mac-feed")
         feed_task.add_done_callback(self._feed_task_finished)
         try:
@@ -130,7 +146,10 @@ class MacDeckClient:
             # event *source* — the hardware thread — and only then drain the
             # sinks. No event arriving during shutdown may start a navigation
             # or an acknowledgement. The feed is cancelled early; that is
-            # safe because it only ever repaints.
+            # safe because it only ever repaints. The tunnel child is
+            # terminated and reaped after the feed stops needing it, and the
+            # health heartbeat is cancelled last so the terminal document
+            # below is the file's final content.
             self._stopping = True
             feed_task.cancel()
             hardware_stopped = await asyncio.to_thread(self._hardware.stop)
@@ -140,13 +159,23 @@ class MacDeckClient:
             if self._action_tasks:
                 await asyncio.gather(*self._action_tasks, return_exceptions=True)
             await self._acks.aclose()
+            if self._tunnel is not None:
+                await self._tunnel.stop()
+            if tunnel_task is not None:
+                await asyncio.gather(tunnel_task, return_exceptions=True)
+            if heartbeat_task is not None:
+                heartbeat_task.cancel()
+                await asyncio.gather(heartbeat_task, return_exceptions=True)
         if not hardware_stopped:
             # Cleanup-to-white is best effort and reported separately; a
             # thread that failed to *stop* is a real failure and must not
             # masquerade as a clean exit.
             _LOG.error("hardware thread failed to stop; exiting with failure")
-            return self._exit_code or 1
-        _LOG.info("shutdown complete")
+            self._exit_code = self._exit_code or 1
+        if self._health is not None:
+            self._health.publish_stopped(exit_code=self._exit_code)
+        if self._exit_code == 0:
+            _LOG.info("shutdown complete")
         return self._exit_code
 
     def request_stop(self, *, exit_code: int = 0) -> None:
@@ -160,6 +189,18 @@ class MacDeckClient:
         # The feed loops forever by design; ending any other way is a bug
         # that must be visible, not a silently frozen board.
         _LOG.error("snapshot feed ended unexpectedly", exc_info=task.exception())
+        if self._health is not None:
+            self._health.set_error("feed-ended-unexpectedly")
+        self.request_stop(exit_code=1)
+
+    def _tunnel_task_finished(self, task: asyncio.Task[None]) -> None:
+        if self._stopping or task.cancelled():
+            return
+        # The tunnel supervisor loops until told to stop; any other ending
+        # means nothing will ever respawn ssh again — fail visibly.
+        _LOG.error("ssh tunnel supervisor ended unexpectedly", exc_info=task.exception())
+        if self._health is not None:
+            self._health.set_error("tunnel-supervisor-ended")
         self.request_stop(exit_code=1)
 
     # -- feed listener (event-loop thread) --------------------------------------
@@ -167,6 +208,8 @@ class MacDeckClient:
     def feed_snapshot(self, snapshot: Snapshot) -> None:
         self._snapshot = snapshot
         self._feed_ok = True
+        if self._health is not None:
+            self._health.set_feed_up(snapshot.revision)
         clamped = clamp_bank(self._bank, snapshot)
         if clamped != self._bank:
             _LOG.info(
@@ -180,6 +223,8 @@ class MacDeckClient:
 
     def feed_down(self, reason: str) -> None:
         self._feed_ok = False
+        if self._health is not None:
+            self._health.set_feed_down(reason)
         self._repaint()
 
     # -- pad callbacks (hardware thread) -----------------------------------------
@@ -198,9 +243,16 @@ class MacDeckClient:
         loop.call_soon_threadsafe(self._drain_pad_events)
 
     def _pad_link_from_thread(self, up: bool) -> None:
-        # The hardware adapter already repaints on reconnect; nothing to do
-        # here beyond keeping the transition out of the hot path.
-        pass
+        # The hardware adapter already repaints on reconnect; the transition
+        # only needs to reach the health file, via the event loop.
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+        loop.call_soon_threadsafe(self._pad_link_changed, up)
+
+    def _pad_link_changed(self, up: bool) -> None:
+        if self._health is not None and not self._stopping:
+            self._health.set_pad(up)
 
     def _pad_exit_from_thread(self) -> None:
         loop = self._loop
@@ -212,6 +264,8 @@ class MacDeckClient:
         if self._stopping:
             return
         _LOG.error("hardware thread exited unexpectedly")
+        if self._health is not None:
+            self._health.set_error("hardware-thread-exited")
         self.request_stop(exit_code=1)
 
     # -- event handling (event-loop thread) ---------------------------------------
@@ -250,6 +304,8 @@ class MacDeckClient:
     def _set_bank(self, bank: int) -> None:
         self._bank = bank
         self._bank_store.save(bank)
+        if self._health is not None:
+            self._health.set_bank(bank, bank_label(bank))
         _LOG.info("bank %d (%s)", bank, bank_label(bank))
 
     def _handle_key_down(self, key_index: int) -> None:
@@ -301,6 +357,8 @@ async def run_mac_until_signal(
     seam: FreeMicroSeam,
     bank_store: BankStore,
     stale_after: float,
+    health: HealthPublisher | None = None,
+    tunnel: SshTunnel | None = None,
 ) -> int:
     """Assemble the real client and run it until SIGINT/SIGTERM."""
     loop = asyncio.get_running_loop()
@@ -313,6 +371,8 @@ async def run_mac_until_signal(
         hardware=hardware,
         bank_store=bank_store,
         stale_after=stale_after,
+        health=health,
+        tunnel=tunnel,
     )
     for signum in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(signum, client.request_stop)

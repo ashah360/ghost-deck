@@ -1,0 +1,35 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Ghost Deck menu-bar watchdog LaunchAgent template, rendered by the
+  install-mac dry run (component: menubar).
+
+  KeepAlive is unconditionally true: the watchdog's entire job is to stay
+  alive and turn visibly unhealthy when the client dies, so it must outlive
+  the client and be restarted even after a clean exit. It reads only the
+  health file; there is no token, no network access, and no ordering
+  relation to the client agent.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.ghost-deck.menubar</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>${executable}</string>
+		<string>mac-menubar</string>
+		<string>--health-file</string>
+		<string>${health_file}</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>StandardOutPath</key>
+	<string>${stdout_path}</string>
+	<key>StandardErrorPath</key>
+	<string>${stderr_path}</string>
+</dict>
+</plist>
