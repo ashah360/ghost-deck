@@ -13,8 +13,17 @@ The safety contract, enforced fail-closed at the single write seam:
 
 - Only complete ``v.oai.thstatus`` notifications are ever sent, with entries
   restricted to Agent-Key ids 0-5 and the minimal ``{id, c, b, e, s}``
-  fields. No ``rgbcfg``, ``lights.preview``, firmware, keymap, filesystem,
-  backlight, or underglow method can pass :func:`ensure_agent_key_write`.
+  fields plus a mandatory, explicit ``sk: 0`` / ``sa: 0`` pair. Every entry
+  — startup, repaint, cleanup — is built with ``thread_entry(...,
+  sync_keys=False, sync_ambient=False)``: physical testing on firmware
+  0.6.1 showed that once a stray ``sync_keys=True`` write reaches the pad,
+  merely *omitting* the flags later does not reliably clear that vendor
+  sync state, which then flattens the six individual statuses. Ownership of
+  lower-key/ambient synchronization is therefore refused explicitly on
+  every write, and :func:`ensure_agent_key_write` rejects any entry whose
+  ``sk``/``sa`` is omitted, boolean, or nonzero. No ``rgbcfg``,
+  ``lights.preview``, firmware, keymap, filesystem, backlight, or underglow
+  method can pass the validator.
 - Writes happen only after a successful ``device.status`` round trip on the
   current connection; a failed round trip forces a reconnect instead.
 - Only ``AG00``-``AG05`` and the top-left dial (``ENC_CLK``/``ENC_CW``/
@@ -56,7 +65,10 @@ DIAL_PRESS_ID = "ENC_CLK"
 DIAL_CW_ID = "ENC_CW"
 DIAL_CC_ID = "ENC_CC"
 
-_ALLOWED_ENTRY_FIELDS = frozenset({"id", "c", "b", "e", "s"})
+_ALLOWED_ENTRY_FIELDS = frozenset({"id", "c", "b", "e", "s", "sk", "sa"})
+#: Vendor sync flags. Each entry must carry both, each exactly the integer 0:
+#: this client never grants the firmware lower-key or ambient sync ownership.
+_SYNC_FIELDS = ("sk", "sa")
 #: Firmware effect ids this client may emit: solid (1) and shallow-breath (6).
 _ALLOWED_EFFECT_IDS = frozenset({1, 6})
 
@@ -174,7 +186,8 @@ def ensure_agent_key_write(message: object) -> None:
     This runs on the final built message, immediately before the transport,
     so no code path — including a future bug in frame construction — can
     reach the pad with anything but ``v.oai.thstatus`` entries for ids 0-5
-    carrying the minimal field set.
+    carrying the minimal field set plus the mandatory explicit ``sk: 0`` /
+    ``sa: 0`` refusal of vendor key/ambient synchronization.
     """
     if not isinstance(message, dict) or set(message) != {"m", "p"}:
         raise ForbiddenPadWrite("only bare v.oai.thstatus notifications may be sent")
@@ -202,6 +215,35 @@ def ensure_agent_key_write(message: object) -> None:
                 raise ForbiddenPadWrite(f"status entry {field!r} must be a number")
             if not 0.0 <= float(value) <= 1.0:
                 raise ForbiddenPadWrite(f"status entry {field!r} must be within 0-1")
+        for field in _SYNC_FIELDS:
+            sync = entry.get(field)
+            if isinstance(sync, bool) or not isinstance(sync, int) or sync != 0:
+                raise ForbiddenPadWrite(
+                    f"status entry {field!r} must be the integer 0: vendor "
+                    "key/ambient sync is explicitly refused on every write"
+                )
+
+
+def sanitize_status_index(value: object) -> int | str:
+    """A firmware index (``profile_index``/``layer_index``) safe for logs.
+
+    Only a plain non-bool integer is echoed; anything else — missing field,
+    wrong type, nested vendor structure — collapses to ``"unknown"`` so a
+    raw ``device.status`` payload can never leak into the log line.
+    """
+    return value if isinstance(value, int) and not isinstance(value, bool) else "unknown"
+
+
+def frame_signature(frames: Sequence[LedFrame]) -> str:
+    """A concise, privacy-safe signature of one six-key board frame.
+
+    Status colours, effects and brightness only — never sessions, paths or
+    identifiers — so a live terminal can prove that a device write actually
+    returned (as opposed to a renderer merely requesting one).
+    """
+    return " ".join(
+        f"#{frame.color:06X}/{frame.effect.value}/b{frame.brightness:.2f}" for frame in frames
+    )
 
 
 class AgentKeyWriter:
@@ -222,7 +264,15 @@ class AgentKeyWriter:
         self._device = None
 
     def paint(self, frames: Sequence[LedFrame]) -> None:
-        """Send one complete six-key status write built by FreeMicro."""
+        """Send one complete six-key status write built by FreeMicro.
+
+        Every entry explicitly refuses vendor sync (``sync_keys=False``,
+        ``sync_ambient=False`` → ``sk: 0`` / ``sa: 0`` on the wire): stale
+        firmware sync state from any earlier writer must never flatten the
+        six individual statuses. One INFO signature line is logged only
+        after the transport call returns, so live terminal output
+        distinguishes a completed device write from a mere render request.
+        """
         device = self._device
         if device is None:
             raise ForbiddenPadWrite("no pad attached")
@@ -235,12 +285,15 @@ class AgentKeyWriter:
                 frame.effect.value,
                 frame.brightness,
                 frame.speed,
+                sync_keys=False,
+                sync_ambient=False,
             )
             for index, frame in enumerate(frames)
         ]
         message = self._seam.thstatus_message(entries)
         ensure_agent_key_write(message)
         device.send(message)
+        _LOG.info("device write returned: %s", frame_signature(frames))
 
 
 class _ShutdownRequested(Exception):
@@ -372,7 +425,15 @@ class CodexMicroPad:
             self._eject(device)
             self._notify_link(False)
             return
-        _LOG.info("pad connected over %s; device.status OK", device.transport)
+        # The sanitized indices prove the pad's live profile/layer setting in
+        # the terminal (e.g. whether Layer 2 is active) without dumping the
+        # raw device.status payload.
+        _LOG.info(
+            "pad connected over %s; device.status OK (profile_index=%s, layer_index=%s)",
+            device.transport,
+            sanitize_status_index(status.get("profile_index")),
+            sanitize_status_index(status.get("layer_index")),
+        )
         self._ejected = None
         self._device = device
         self._writer.attach(device)
