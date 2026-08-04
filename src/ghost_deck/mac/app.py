@@ -125,17 +125,27 @@ class MacDeckClient:
         try:
             await self._stop.wait()
         finally:
+            # Order matters. First reject all new pad work (``_stopping``
+            # gates the pad callbacks and the drain), then stop and join the
+            # event *source* — the hardware thread — and only then drain the
+            # sinks. No event arriving during shutdown may start a navigation
+            # or an acknowledgement. The feed is cancelled early; that is
+            # safe because it only ever repaints.
             self._stopping = True
             feed_task.cancel()
+            hardware_stopped = await asyncio.to_thread(self._hardware.stop)
             await asyncio.gather(feed_task, return_exceptions=True)
             for task in list(self._action_tasks):
                 task.cancel()
             if self._action_tasks:
                 await asyncio.gather(*self._action_tasks, return_exceptions=True)
             await self._acks.aclose()
-            # stop() joins the hardware thread (which restores white first);
-            # run it off-loop so shutdown cannot block the event loop.
-            await asyncio.to_thread(self._hardware.stop)
+        if not hardware_stopped:
+            # Cleanup-to-white is best effort and reported separately; a
+            # thread that failed to *stop* is a real failure and must not
+            # masquerade as a clean exit.
+            _LOG.error("hardware thread failed to stop; exiting with failure")
+            return self._exit_code or 1
         _LOG.info("shutdown complete")
         return self._exit_code
 
@@ -175,6 +185,8 @@ class MacDeckClient:
     # -- pad callbacks (hardware thread) -----------------------------------------
 
     def _pad_event_from_thread(self, event: PadEvent) -> None:
+        if self._stopping:
+            return  # shutdown has begun; no new pad work is accepted
         loop = self._loop
         if loop is None or loop.is_closed():
             return
@@ -209,10 +221,14 @@ class MacDeckClient:
             events = list(self._pad_events)
             self._pad_events.clear()
             self._pad_drain_scheduled = False
+        if self._stopping:
+            return  # events already queued when shutdown began are discarded
         for event in events:
             self._handle_pad_event(event)
 
     def _handle_pad_event(self, event: PadEvent) -> None:
+        if self._stopping:
+            return
         if event.kind is PadEventKind.DIAL_CW:
             self._step_bank(1)
         elif event.kind is PadEventKind.DIAL_CC:

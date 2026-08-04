@@ -8,6 +8,7 @@ import threading
 import time
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
+from typing import Protocol
 
 import aiohttp
 import pytest
@@ -27,6 +28,7 @@ from ghost_deck.mac.board import (
     render_board,
 )
 from ghost_deck.mac.hardware import PadEvent, PadEventKind
+from ghost_deck.snapshot import Snapshot
 
 TOKEN = "app-test-token"
 BCID = "bc-00000000-0000-4000-8000-000000000001"
@@ -97,8 +99,9 @@ class Rig:
         session: aiohttp.ClientSession,
         acks: AckRecorder,
         tmp_path: Path,
+        hardware: FakeHardware | None = None,
     ) -> None:
-        self.hardware = FakeHardware()
+        self.hardware = hardware if hardware is not None else FakeHardware()
         self.spawn = SpawnRecorder()
         self.acks = acks
         self.bank_path = tmp_path / "mac-bank.json"
@@ -122,7 +125,8 @@ class Rig:
         return BankStore(self.bank_path).load()
 
 
-MakeRig = Callable[[], Awaitable[Rig]]
+class MakeRig(Protocol):
+    def __call__(self, hardware: FakeHardware | None = None) -> Awaitable[Rig]: ...
 
 
 @pytest.fixture()
@@ -130,7 +134,7 @@ async def make_rig(tmp_path: Path) -> AsyncIterator[MakeRig]:
     runners: list[web.AppRunner] = []
     sessions: list[aiohttp.ClientSession] = []
 
-    async def _make() -> Rig:
+    async def _make(hardware: FakeHardware | None = None) -> Rig:
         acks = AckRecorder()
         app = web.Application()
         app.router.add_post("/v1/sessions/{uid}/ack", acks.handle)
@@ -142,7 +146,7 @@ async def make_rig(tmp_path: Path) -> AsyncIterator[MakeRig]:
         assert runner.addresses
         session = aiohttp.ClientSession()
         sessions.append(session)
-        return Rig(f"http://127.0.0.1:{runner.addresses[0][1]}", session, acks, tmp_path)
+        return Rig(f"http://127.0.0.1:{runner.addresses[0][1]}", session, acks, tmp_path, hardware)
 
     yield _make
 
@@ -367,6 +371,74 @@ async def test_pad_events_cross_threads_through_the_bounded_handoff(
         await asyncio.wait_for(task, timeout=10.0)
 
 
+class StopEmittingHardware(FakeHardware):
+    """Emits one last pad event while ``stop()`` is running.
+
+    Models the reproduced blocker: the real hardware thread can deliver an
+    event between shutdown starting and the thread being joined. That event
+    must never start a navigation or an acknowledgement.
+    """
+
+    def __init__(self, event: PadEvent) -> None:
+        super().__init__()
+        self._event = event
+
+    def stop(self, timeout: float = 5.0) -> bool:
+        assert self.on_event is not None
+        self.on_event(self._event)  # arrives mid-shutdown, from the pad thread
+        return super().stop(timeout)
+
+
+async def run_to_stop_with_snapshot(rig: Rig, snapshot: Snapshot) -> int:
+    """Run the client, deliver one snapshot, then stop and return exit code."""
+    task = asyncio.get_running_loop().create_task(rig.client.run())
+    deadline = time.monotonic() + 5.0
+    while not rig.hardware.started and time.monotonic() < deadline:
+        await asyncio.sleep(0.005)
+    assert rig.hardware.started
+    rig.client.feed_snapshot(snapshot)
+    rig.client.request_stop()
+    return await asyncio.wait_for(task, timeout=10.0)
+
+
+async def test_key_event_during_stop_never_navigates(make_rig: MakeRig) -> None:
+    rig = await make_rig(hardware=StopEmittingHardware(key_down(0)))
+    exit_code = await run_to_stop_with_snapshot(rig, ONE_BANK)  # slot 1 running
+
+    assert exit_code == 0
+    assert rig.spawn.argv_calls == []  # no subprocess after shutdown began
+    assert rig.acks.uids == []
+    assert not rig.client._action_tasks  # noqa: SLF001 - nothing left pending
+    assert not rig.client._acks._tasks  # noqa: SLF001
+
+
+async def test_terminal_unread_key_during_stop_never_acks(make_rig: MakeRig) -> None:
+    rig = await make_rig(hardware=StopEmittingHardware(key_down(0)))
+    unread = make_snapshot(make_view(1, DeckStatus.COMPLETED, unread=True))
+    exit_code = await run_to_stop_with_snapshot(rig, unread)
+
+    assert exit_code == 0
+    assert rig.spawn.argv_calls == []
+    assert rig.acks.uids == []  # no HTTP ack was ever sent
+    assert not rig.client._action_tasks  # noqa: SLF001
+    assert not rig.client._acks._tasks  # noqa: SLF001
+
+
+class StuckHardware(FakeHardware):
+    """A hardware thread that fails to join within its stop timeout."""
+
+    def stop(self, timeout: float = 5.0) -> bool:
+        self.stopped = True
+        return False
+
+
+async def test_hardware_stop_failure_returns_nonzero(make_rig: MakeRig) -> None:
+    rig = await make_rig(hardware=StuckHardware())
+    exit_code = await run_to_stop_with_snapshot(rig, ONE_BANK)
+
+    assert exit_code == 1  # a thread that failed to stop is never a clean exit
+
+
 async def test_unexpected_hardware_exit_stops_the_client_visibly(
     make_rig: MakeRig,
 ) -> None:
@@ -421,18 +493,57 @@ def test_mac_command_accepts_its_flags_but_still_guards(
 @pytest.mark.parametrize(
     "url",
     [
+        # Remote hosts: the bearer token must never cross the network in
+        # cleartext. This client talks to the local end of an SSH forward.
+        "http://evil.example:8642",
+        "http://192.168.1.10:8642",
+        "http://10.0.0.5:8642",
+        "http://[2001:db8::1]:8642",
+        "http://127.0.0.2:8642",  # only the exact loopback forms are allowed
+        # No TLS abstractions in this slice: plain loopback HTTP only.
+        "https://127.0.0.1:8642",
         "ftp://127.0.0.1:8642",
         "http://",
+        "127.0.0.1:8642",  # missing scheme
+        # Credentials, query, fragment, and paths never belong in the URL.
         "http://user:secret@127.0.0.1:8642",
         "http://127.0.0.1:8642?token=x",
         "http://127.0.0.1:8642#frag",
-        "127.0.0.1:8642",
+        "http://127.0.0.1:8642/v1",
+        "http://127.0.0.1:8642//",
+        # Ports: out of range, non-numeric, and 0 are not destinations.
+        "http://127.0.0.1:99999",
+        "http://127.0.0.1:-1",
+        "http://127.0.0.1:port",
+        "http://127.0.0.1:0",
     ],
 )
-def test_mac_command_rejects_unsafe_server_urls(url: str) -> None:
+def test_mac_command_rejects_non_loopback_or_malformed_server_urls(url: str) -> None:
     with pytest.raises(SystemExit) as excinfo:
         main(["mac", "--server-url", url])
     assert excinfo.value.code == 2
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="guard only fires off-macOS")
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://127.0.0.1:8642",
+        "http://127.0.0.1:8642/",  # root path tolerated and normalized
+        "http://localhost:8642",
+        "http://LOCALHOST:8642",  # hostname comparison is case-insensitive
+        "http://[::1]:8642",
+        "http://127.0.0.1",  # default port 80 is a valid local forward
+    ],
+)
+def test_mac_command_accepts_loopback_server_urls(
+    url: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The URL passes argparse; on Linux the run is then refused by the
+    # platform guard — which proves parsing succeeded.
+    exit_code = main(["mac", "--server-url", url])
+    assert exit_code == 2
+    assert "macOS" in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("value", ["0", "-5", "abc"])

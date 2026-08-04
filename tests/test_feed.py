@@ -309,6 +309,70 @@ async def test_non_sse_content_type_is_a_protocol_mismatch(
     assert harness.listener.snapshots == []
 
 
+async def test_drip_fed_incomplete_line_goes_stale_on_schedule(
+    serve: Serve, harness: FeedHarness
+) -> None:
+    """Bytes keep arriving but no line ever completes: socket progress must
+    not count as liveness, and the feed must go stale on schedule."""
+
+    async def handler(request: web.Request) -> web.StreamResponse:
+        response = await sse_response(request)
+        await response.write(sse_snapshot(1))
+        try:
+            while True:
+                await response.write(b"d")  # one byte of a line that never ends
+                await asyncio.sleep(0.05)
+        except (ConnectionResetError, ConnectionError):
+            return response
+
+    harness.start(await serve(handler), stale_after=0.15)
+    await wait_until(lambda: "stale" in harness.listener.downs)
+    assert harness.listener.revisions[:1] == [1]
+
+
+async def test_drip_fed_incomplete_event_block_goes_stale_on_schedule(
+    serve: Serve, harness: FeedHarness
+) -> None:
+    """Complete lines keep arriving but the event block never terminates:
+    only a complete block may refresh liveness."""
+
+    async def handler(request: web.Request) -> web.StreamResponse:
+        response = await sse_response(request)
+        await response.write(sse_snapshot(1))
+        await response.write(b"event: snapshot\n")
+        try:
+            while True:
+                await response.write(b"id: 1\n")  # never the blank terminator
+                await asyncio.sleep(0.05)
+        except (ConnectionResetError, ConnectionError):
+            return response
+
+    harness.start(await serve(handler), stale_after=0.15)
+    await wait_until(lambda: "stale" in harness.listener.downs)
+    assert harness.listener.revisions[:1] == [1]
+    assert "malformed-snapshot" not in harness.listener.downs  # never half-parsed
+
+
+async def test_complete_heartbeat_blocks_refresh_the_semantic_deadline(
+    serve: Serve, harness: FeedHarness
+) -> None:
+    async def handler(request: web.Request) -> web.StreamResponse:
+        response = await sse_response(request)
+        await response.write(sse_snapshot(1))
+        for _ in range(6):
+            await asyncio.sleep(0.1)
+            await response.write(b": heartbeat\n\n")  # complete comment blocks
+        await response.write(sse_snapshot(2))
+        await hang()
+        return response
+
+    # 0.6 s of quiet traffic against a 0.2 s stale threshold: only complete
+    # heartbeat blocks can be keeping this connection alive.
+    harness.start(await serve(handler), stale_after=0.2)
+    await wait_until(lambda: harness.listener.revisions == [1, 2])
+    assert "stale" not in harness.listener.downs
+
+
 async def test_stale_feed_is_detected_and_recovers_on_reconnect(
     serve: Serve, harness: FeedHarness
 ) -> None:

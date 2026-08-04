@@ -12,10 +12,12 @@ be re-proven rather than assumed.
 Liveness and failure are explicit, never optimistic:
 
 - Every event must be ``event: snapshot`` with a single bounded ``data``
-  line. Heartbeat comments refresh liveness (they reset the read timeout)
-  but never touch state.
-- A feed that produces neither snapshot nor heartbeat within ``stale_after``
-  is stale: the listener is told the link is down and the client reconnects.
+  line. Heartbeat comment blocks refresh liveness but never touch state.
+- Liveness is *semantic*, not socket progress: each read is bounded by
+  ``asyncio.timeout(stale_after)`` around one **complete** SSE block, so
+  only a finished snapshot event or a finished heartbeat comment refreshes
+  the deadline. A server (or broken middlebox) dripping bytes of a line or
+  block that never completes goes stale on schedule.
 - 401, a non-SSE response, an unexpected event name, a protocol-version
   mismatch, and a malformed snapshot all end the connection with a named
   reason. The listener hears about every failed cycle, so the board renders
@@ -120,11 +122,7 @@ class SnapshotFeed:
         # always accepted; after that only strictly newer revisions apply.
         last_applied: int | None = None
         progressed = False
-        timeout = aiohttp.ClientTimeout(
-            total=None,
-            sock_connect=self._connect_timeout,
-            sock_read=self._stale_after,
-        )
+        timeout = aiohttp.ClientTimeout(total=None, sock_connect=self._connect_timeout)
         try:
             async with session.get(self._url, headers=self._headers, timeout=timeout) as resp:
                 if resp.status == 401:
@@ -136,7 +134,14 @@ class SnapshotFeed:
                     _LOG.error("expected text/event-stream, got %s", resp.content_type)
                     return "protocol-mismatch", progressed
                 while True:
-                    block = await _read_sse_block(resp)
+                    try:
+                        # Semantic liveness: the deadline covers one *complete*
+                        # block. Bytes trickling in without ever finishing a
+                        # line or block do not refresh anything.
+                        async with asyncio.timeout(self._stale_after):
+                            block = await _read_sse_block(resp)
+                    except TimeoutError:
+                        return "stale", progressed
                     if block is None:
                         return "stream-ended", progressed
                     if block.comment:
@@ -156,10 +161,12 @@ class SnapshotFeed:
                     self._listener.feed_snapshot(snapshot)
         except _ProtocolFailure as exc:
             return exc.reason, progressed
+        except aiohttp.ClientError as exc:
+            # Includes connect timeouts (ServerTimeoutError): checked before
+            # TimeoutError so only semantic block deadlines read as "stale".
+            return f"connect-failed ({type(exc).__name__})", progressed
         except TimeoutError:
             return "stale", progressed
-        except aiohttp.ClientError as exc:
-            return f"connect-failed ({type(exc).__name__})", progressed
         except ValueError:
             # aiohttp raises ValueError when a line exceeds the read buffer:
             # the bounded-one-line contract was violated.

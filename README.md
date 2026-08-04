@@ -80,6 +80,8 @@ ghost-deck mac --server-url http://127.0.0.1:8642 \
 
 Requirements on the Mac: the terminal needs **Input Monitoring** for the non-seizing IOKit open, and Work Louder Input can (and should) stay open — this client owns only the six Agent Keys and the top-left dial.
 
+`--server-url` is restricted to plain HTTP on loopback (`http://127.0.0.1:<port>`, `http://localhost:<port>`, or `http://[::1]:<port>`, no path/userinfo/query/fragment): the client sends a bearer token on every request and must only ever talk to the local end of the SSH forward, never to a remote host in cleartext.
+
 What the six Agent Keys mean (colours are the verified Codex Micro factory values):
 
 | Key state | Look |

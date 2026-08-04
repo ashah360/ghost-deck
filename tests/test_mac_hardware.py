@@ -55,7 +55,12 @@ class FakeDevice:
         self.fail_sends = False
         self.calls: list[str] = []
         self.sent: list[dict[str, Any]] = []
-        self.stop_requested = threading.Event()
+        #: Models FreeMicro's ``Device._stop``: set by :meth:`request_stop`
+        #: and — crucially — **reset to False at stream entry** by the fake
+        #: seam, exactly like ``Device.stream()`` in the real 0.5.0 source.
+        self.stop_flag = False
+        self.stop_requests = 0
+        self.stream_entries = 0
         self._events: deque[dict[str, Any]] = deque()
         self._lock = threading.Lock()
 
@@ -70,7 +75,8 @@ class FakeDevice:
         return {"fw": "0.6.1", "transport": self.transport} if self.self_test_ok else None
 
     def request_stop(self) -> None:
-        self.stop_requested.set()
+        self.stop_requests += 1
+        self.stop_flag = True
 
     def push_event(self, message: dict[str, Any]) -> None:
         with self._lock:
@@ -136,7 +142,13 @@ class FakeSeam:
                 continue
             if on_connect is not None:
                 on_connect(device)
-            while not device.stop_requested.is_set():
+            # Model FreeMicro 0.5.0's Device.stream() faithfully: the stop
+            # flag is reset at stream *entry*, erasing any request_stop()
+            # issued during on_connect. A stop only holds once the stream is
+            # pumping — which is when on_tick starts running.
+            device.stream_entries += 1
+            device.stop_flag = False
+            while not device.stop_flag:
                 tick()
                 message = device.pop_event()
                 if message is not None:
@@ -214,16 +226,45 @@ def test_connect_requires_device_status_before_any_write(rig: PadRig) -> None:
     assert rig.links == [True]
 
 
-def test_failed_self_test_refuses_all_writes_and_reconnects(rig: PadRig) -> None:
+def test_failed_self_test_stops_the_stream_and_reconnects_despite_entry_reset(
+    rig: PadRig,
+) -> None:
+    """Real-lifecycle regression: ``Device.stream()`` erases a stop request
+    issued during ``on_connect``. The adapter must survive that reset, force
+    the stream to stop, reconnect, and repaint once a healthy device passes
+    ``device.status``."""
     rig.pad.show(RUNNING_BOARD)
     broken = rig.connect(FakeDevice(self_test_ok=False))
-
-    wait_for(broken.stop_requested.is_set)
     healthy = rig.connect(FakeDevice())
+
     wait_for(lambda: healthy.sent)
 
     assert broken.sent == []  # not one LED write without device.status proof
     assert "send" not in broken.calls
+    assert broken.stream_entries == 1  # the stream really ran (and reset stop)
+    # One request during on_connect (erased by stream entry), at least one
+    # re-issued from a tick after the reset — that is what ends the stream.
+    assert broken.stop_requests >= 2
+    assert healthy.sent[0] == expected_message(RUNNING_BOARD)
+    assert rig.links == [False, False, True]  # rejected, stream down, healthy
+
+
+def test_rejected_connect_survives_the_stream_entry_stop_reset() -> None:
+    """Deterministic replay of the exact 0.5.0 sequence, no threads:
+    on_connect (stop requested) → stream entry resets the flag → first tick
+    re-requests the stop."""
+    pad = CodexMicroPad(FakeSeam())
+    device = FakeDevice(self_test_ok=False)
+
+    pad._handle_connect(device)  # noqa: SLF001
+    assert device.stop_flag is True  # requested during on_connect...
+
+    device.stop_flag = False  # ...and erased: Device.stream() entry reset
+
+    pad._tick()  # noqa: SLF001 - the first tick inside the pumping stream
+    assert device.stop_flag is True  # the request survives the reset
+    assert device.sent == []
+    assert "send" not in device.calls
 
 
 def test_first_paint_is_the_exact_verified_thstatus_payload(rig: PadRig) -> None:

@@ -56,24 +56,43 @@ _MAX_INTERVAL_SECONDS = 3600.0
 DEFAULT_MAC_SERVER_URL = "http://127.0.0.1:8642"
 _DEFAULT_MAC_STALE_AFTER = 45.0
 
+#: The only hosts a Mac-client URL may name. The client speaks plain HTTP
+#: and carries a bearer token on every request, so v1 restricts it to the
+#: local end of the SSH forward — never a remote host in cleartext.
+_LOOPBACK_HOSTS = frozenset({"127.0.0.1", "localhost", "::1"})
+
 
 def _server_url(value: str) -> str:
-    """A plain http(s) base URL: host required, no userinfo/query/fragment."""
+    """A plain-HTTP loopback base URL, and nothing else.
+
+    Rejected outright: any non-loopback host (the bearer token must never
+    cross the network in cleartext), non-``http`` schemes (no TLS
+    abstractions in this slice), userinfo/query/fragment, a non-root path,
+    invalid or out-of-range ports, and port 0 (not a client destination).
+    """
     try:
         parts = urlsplit(value)
+        port = parts.port  # raises ValueError for :99999 or non-numeric ports
     except ValueError:
         parts = None
+        port = None
+    host = parts.hostname if parts is not None else None
     if (
         parts is None
-        or parts.scheme not in ("http", "https")
-        or not parts.hostname
+        or parts.scheme != "http"
+        or host is None
+        or host not in _LOOPBACK_HOSTS
         or "@" in parts.netloc
         or parts.query
         or parts.fragment
+        or parts.path not in ("", "/")
+        or port == 0
     ):
         raise argparse.ArgumentTypeError(
-            f"invalid server URL {value!r}: expected a plain http(s) base URL "
-            f"such as {DEFAULT_MAC_SERVER_URL}"
+            f"invalid server URL {value!r}: the Mac client speaks plain HTTP "
+            "to the local end of an SSH forward only — use "
+            "http://127.0.0.1:<port>, http://localhost:<port>, or "
+            "http://[::1]:<port> with no path, userinfo, query, or fragment"
         )
     return value.rstrip("/")
 
@@ -197,8 +216,8 @@ def _build_parser() -> argparse.ArgumentParser:
         "--server-url",
         type=_server_url,
         default=DEFAULT_MAC_SERVER_URL,
-        help=f"snapshot API base URL (default: {DEFAULT_MAC_SERVER_URL}, "
-        "e.g. an SSH local forward of the serving host)",
+        help="snapshot API base URL; plain HTTP on loopback only — the local "
+        f"end of the SSH forward (default: {DEFAULT_MAC_SERVER_URL})",
     )
     mac.add_argument(
         "--token-file",

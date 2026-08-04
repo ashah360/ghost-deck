@@ -267,6 +267,13 @@ class CodexMicroPad:
         self._latest: tuple[LedFrame, ...] | None = None
         self._painted: tuple[LedFrame, ...] | None = None
         self._device: PadDevice | None = None
+        #: A device this adapter has ejected (failed ``device.status`` proof
+        #: or a failed write) whose connection must be closed and reopened.
+        #: FreeMicro 0.5.0's ``Device.stream()`` resets its stop flag at
+        #: stream *entry*, erasing any ``request_stop()`` issued during
+        #: ``on_connect`` — so the request is re-issued from ``on_tick``,
+        #: which only runs once the stream is actually pumping.
+        self._ejected: PadDevice | None = None
         self._stop_requested = threading.Event()
         self._thread: threading.Thread | None = None
         self._on_event: Callable[[PadEvent], None] = lambda event: None
@@ -339,6 +346,20 @@ class CodexMicroPad:
             except Exception:
                 _LOG.exception("hardware exit callback failed")
 
+    def _eject(self, device: PadDevice) -> None:
+        """Force this connection closed so the seam reopens it.
+
+        The writer stays detached and the device is remembered as ejected:
+        the immediate ``request_stop()`` covers a stream that is already
+        pumping, and :meth:`_tick` re-issues it in case FreeMicro's
+        ``Device.stream()`` has yet to run (its entry resets the stop flag,
+        which would otherwise erase this request forever).
+        """
+        self._writer.detach()
+        self._device = None
+        self._ejected = device
+        device.request_stop()
+
     def _handle_connect(self, device: PadDevice) -> None:
         """Require ``device.status`` proof, then attach and repaint."""
         try:
@@ -348,19 +369,23 @@ class CodexMicroPad:
             status = None
         if status is None:
             _LOG.warning("device.status round trip failed; refusing LED writes and reconnecting")
-            device.request_stop()
+            self._eject(device)
+            self._notify_link(False)
             return
         _LOG.info("pad connected over %s; device.status OK", device.transport)
+        self._ejected = None
         self._device = device
         self._writer.attach(device)
         self._painted = None  # force a repaint of the current frame
         self._repaint_if_needed()
-        self._notify_link(True)
+        if self._writer.attached:  # the connect repaint may itself have ejected
+            self._notify_link(True)
 
     def _handle_disconnect(self) -> None:
         _LOG.warning("pad disconnected; waiting to reconnect")
         self._writer.detach()
         self._device = None
+        self._ejected = None
         self._painted = None
         self._notify_link(False)
 
@@ -378,6 +403,13 @@ class CodexMicroPad:
             # Unwind through the seam's stream while the handle is still
             # open, so cleanup can restore white before the close.
             raise _ShutdownRequested
+        ejected = self._ejected
+        if ejected is not None:
+            # A tick proves the stream is pumping, i.e. Device.stream() has
+            # already reset its stop flag at entry. Re-request the stop now
+            # (idempotent) so run_with_reconnect closes and reopens.
+            ejected.request_stop()
+            return
         self._repaint_if_needed()
 
     def _repaint_if_needed(self) -> None:
@@ -400,10 +432,8 @@ class CodexMicroPad:
         except Exception:
             _LOG.exception("pad write failed; forcing reconnect")
             device = self._device
-            self._writer.detach()
-            self._device = None
             if device is not None:
-                device.request_stop()
+                self._eject(device)
             return
         self._painted = latest
 
