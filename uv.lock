@@ -304,6 +304,15 @@ toml = [
 ]
 
 [[package]]
+name = "freemicro"
+version = "0.5.0"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/ad/cf/22da375e3fd3f657e1f98f9248f59ff7818f691b6eeba8026adc43d0e63f/freemicro-0.5.0.tar.gz", hash = "sha256:0811607462ecc66b83d2e428f9022b60f3e081d3ddb890036d18c52dc3d2c1d8", size = 778309, upload-time = "2026-07-27T21:26:44.382Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/80/c4/5e4cc27f59578aec09e0568b595206035210ad5050a09bab45ea8c8b45b9/freemicro-0.5.0-py3-none-any.whl", hash = "sha256:bbd6197203887149ac7c0e0319c9684365085a02d97be0695423a9ce96072410", size = 462739, upload-time = "2026-07-27T21:26:42.881Z" },
+]
+
+[[package]]
 name = "frozenlist"
 version = "1.8.0"
 source = { registry = "https://pypi.org/simple" }
@@ -410,7 +419,7 @@ wheels = [
 
 [[package]]
 name = "ghost-deck"
-version = "0.2.0"
+version = "0.3.0"
 source = { editable = "." }
 dependencies = [
     { name = "aiohttp" },
@@ -419,16 +428,22 @@ dependencies = [
 
 [package.optional-dependencies]
 dev = [
+    { name = "freemicro" },
     { name = "mypy" },
     { name = "pytest" },
     { name = "pytest-asyncio" },
     { name = "pytest-cov" },
     { name = "ruff" },
 ]
+mac = [
+    { name = "freemicro" },
+]
 
 [package.metadata]
 requires-dist = [
     { name = "aiohttp", specifier = ">=3.12,<4" },
+    { name = "freemicro", marker = "extra == 'dev'", specifier = "==0.5.0" },
+    { name = "freemicro", marker = "extra == 'mac'", specifier = "==0.5.0" },
     { name = "mypy", marker = "extra == 'dev'", specifier = ">=1.18" },
     { name = "pydantic", specifier = ">=2.12,<3" },
     { name = "pytest", marker = "extra == 'dev'", specifier = ">=8.4" },
@@ -436,7 +451,7 @@ requires-dist = [
     { name = "pytest-cov", marker = "extra == 'dev'", specifier = ">=7" },
     { name = "ruff", marker = "extra == 'dev'", specifier = ">=0.13" },
 ]
-provides-extras = ["dev"]
+provides-extras = ["mac", "dev"]
 
 [[package]]
 name = "idna"

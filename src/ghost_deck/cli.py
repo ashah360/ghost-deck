@@ -15,6 +15,11 @@
     this command never mutates the machine; installation is two documented
     shell commands (see README).
 
+``mac``
+    The macOS renderer: consume authenticated snapshots over SSE and drive
+    the Codex Micro's six Agent Keys through FreeMicro. Refuses to start on
+    anything but macOS, before any hardware or network write.
+
 The state database and the token file are refused under ``~/.hermes`` —
 Ghost Deck never writes there.
 """
@@ -29,8 +34,9 @@ import sys
 import time
 from collections.abc import Sequence
 from pathlib import Path
+from urllib.parse import urlsplit
 
-from .auth import TokenFileError, default_token_path, ensure_token
+from .auth import TokenFileError, default_token_path, ensure_token, read_token
 from .lifecycle import sweep
 from .reconcile import reconcile
 from .registry import default_registry_path, load_registry
@@ -46,6 +52,30 @@ from .store import DeckStore, default_state_path
 from .systemd import default_unit_install_path, render_unit
 
 _MAX_INTERVAL_SECONDS = 3600.0
+
+DEFAULT_MAC_SERVER_URL = "http://127.0.0.1:8642"
+_DEFAULT_MAC_STALE_AFTER = 45.0
+
+
+def _server_url(value: str) -> str:
+    """A plain http(s) base URL: host required, no userinfo/query/fragment."""
+    try:
+        parts = urlsplit(value)
+    except ValueError:
+        parts = None
+    if (
+        parts is None
+        or parts.scheme not in ("http", "https")
+        or not parts.hostname
+        or "@" in parts.netloc
+        or parts.query
+        or parts.fragment
+    ):
+        raise argparse.ArgumentTypeError(
+            f"invalid server URL {value!r}: expected a plain http(s) base URL "
+            f"such as {DEFAULT_MAC_SERVER_URL}"
+        )
+    return value.rstrip("/")
 
 
 def _port(value: str) -> int:
@@ -157,6 +187,32 @@ def _build_parser() -> argparse.ArgumentParser:
         "--dry-run",
         action="store_true",
         help="print the rendered unit and intended paths without writing anything",
+    )
+
+    mac = commands.add_parser(
+        "mac",
+        help="drive the Codex Micro from server snapshots (macOS only)",
+    )
+    mac.add_argument(
+        "--server-url",
+        type=_server_url,
+        default=DEFAULT_MAC_SERVER_URL,
+        help=f"snapshot API base URL (default: {DEFAULT_MAC_SERVER_URL}, "
+        "e.g. an SSH local forward of the serving host)",
+    )
+    mac.add_argument(
+        "--token-file",
+        type=Path,
+        default=None,
+        help="API bearer token file copied from the serving host "
+        f"(default: {default_token_path()})",
+    )
+    mac.add_argument(
+        "--stale-after",
+        type=_interval,
+        default=_DEFAULT_MAC_STALE_AFTER,
+        help="seconds without a snapshot or heartbeat before the feed is "
+        f"considered stale (default: {_DEFAULT_MAC_STALE_AFTER:g})",
     )
     return parser
 
@@ -283,12 +339,51 @@ def _cmd_install_server(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_mac(args: argparse.Namespace) -> int:
+    if sys.platform != "darwin":
+        return _fail(
+            "ghost-deck mac drives the Codex Micro through macOS IOKit and "
+            f"cannot run on {sys.platform}; run it on the Mac"
+        )
+    # Imported here so the platform guard above is the only gate this module
+    # adds; FreeMicro itself is imported lazily inside load_freemicro_seam.
+    from .mac.app import run_mac_until_signal
+    from .mac.bankstate import BankStore, default_bank_state_path
+    from .mac.hardware import MacDependencyError, load_freemicro_seam
+
+    token_path: Path = args.token_file if args.token_file is not None else default_token_path()
+    logging.basicConfig(
+        stream=sys.stderr,
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
+    try:
+        token = read_token(token_path)
+    except (TokenFileError, OSError) as exc:
+        return _fail(str(exc))
+    try:
+        seam = load_freemicro_seam()
+    except MacDependencyError as exc:
+        return _fail(str(exc))
+    return asyncio.run(
+        run_mac_until_signal(
+            server_url=args.server_url,
+            token=token,
+            seam=seam,
+            bank_store=BankStore(default_bank_state_path()),
+            stale_after=args.stale_after,
+        )
+    )
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     args = _build_parser().parse_args(argv)
     if args.command == "snapshot":
         return _cmd_snapshot(args)
     if args.command == "serve":
         return _cmd_serve(args)
+    if args.command == "mac":
+        return _cmd_mac(args)
     assert args.command == "install-server"
     return _cmd_install_server(args)
 
