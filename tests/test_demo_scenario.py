@@ -169,9 +169,63 @@ def test_bank_labels_come_from_the_real_helper() -> None:
     assert press_back.dial == "press"
 
 
+def test_user_facing_bank_names_are_one_based() -> None:
+    step = step_at(22600)
+    assert [bank.display for bank in step.banks] == [
+        "Bank 1 \u00b7 Agents 1\u20136",
+        "Bank 2 \u00b7 Agents 7\u201312",
+    ]
+    assert step.caption == "Dial clockwise \u00b7 Bank 2 \u00b7 Agents 7\u201312"
+    assert "dial: Bank 2 \u00b7 Agents 7\u201312" in step.events
+    press_back = step_at(24400)
+    assert "dial: press -> Bank 1 \u00b7 Agents 1\u20136" in press_back.events
+    # No zero-based bank number may ever face the user; step.bank stays
+    # zero-based for code only.
+    for timeline_step in DOCUMENT.steps:
+        for text in (timeline_step.caption, *timeline_step.events):
+            assert "bank 0" not in text.lower(), text
+            assert "(agents" not in text.lower(), text
+
+
+def test_final_step_states_the_restored_proof() -> None:
+    final = DOCUMENT.steps[-1]
+    assert final.caption == "Reconnected \u00b7 Bank 1 restored \u00b7 revision 10"
+    assert final.connected
+    assert final.revision == 10
+    assert final.bank == 0
+
+
 def test_single_bank_until_slot_seven_exists() -> None:
     assert len(step_at(19200).banks) == 1
     assert len(step_at(20800).banks) == 2
+
+
+# -- legend --------------------------------------------------------------------------------
+
+
+def test_legend_carries_the_real_resolved_frames() -> None:
+    entries = {entry.label: entry.frame for entry in DOCUMENT.legend}
+    assert [entry.label for entry in DOCUMENT.legend] == [
+        "empty",
+        "idle",
+        "running",
+        "completed",
+        "failed / timeout",
+        "cancelled",
+        "link down",
+    ]
+    assert entries["empty"] == EMPTY
+    assert entries["idle"] == IDLE_WHITE
+    assert entries["running"] == RUNNING_BLUE
+    assert entries["completed"] == COMPLETED_GREEN
+    assert entries["failed / timeout"] == FAILED_RED
+    assert entries["cancelled"] == CANCELLED_AMBER
+    assert entries["link down"] == LINK_DOWN
+
+
+def test_legend_note_states_the_acknowledged_brightness() -> None:
+    assert DOCUMENT.legend_note == "acknowledged terminal dims to 25% brightness"
+    assert str(round(ACKED_BRIGHTNESS * 100)) in DOCUMENT.legend_note
 
 
 # -- press scripts ----------------------------------------------------------------------------

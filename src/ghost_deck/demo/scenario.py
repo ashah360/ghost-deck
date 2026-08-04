@@ -33,12 +33,16 @@ from ..allocator import lowest_empty_slot
 from ..domain import PROTOCOL_VERSION, DeckStatus, RegistryHealth, is_terminal
 from ..mac.actions import cursor_deep_link, is_valid_bcid
 from ..mac.board import (
+    ACKED_BRIGHTNESS,
+    EMPTY_FRAME,
     KEYS_PER_BANK,
+    LINK_DOWN_FRAME,
     LedFrame,
     bank_count,
     bank_label,
     bank_slot,
     render_board,
+    slot_frame,
     slot_view_at,
 )
 from ..snapshot import SlotView, Snapshot, SnapshotHealth, repo_display_name
@@ -53,6 +57,11 @@ DEMO_EPOCH = 1_800_000_000.0
 #: Target frame rate the timeline is authored against (the exporter samples
 #: the page at exactly this rate; the page itself is continuous).
 FPS_HINT = 30
+
+#: Timeline landmarks (ms) the export contact sheet samples: all three
+#: outcome hues visible on Bank 1; the dial settled on Bank 2 with slot 7 lit.
+OUTCOMES_LANDMARK_MS = 17_000
+BANK_TWO_LANDMARK_MS = 23_200
 
 
 # -- resolved document models ---------------------------------------------------
@@ -81,11 +90,24 @@ class ScenarioKey(BaseModel):
 
 
 class ScenarioBank(BaseModel):
+    """One bank: ``index`` stays zero-based for code; ``display`` is the
+    one-based user-facing name shown in the rail, captions, and logs."""
+
     model_config = ConfigDict(frozen=True)
 
     index: int
     label: str
+    display: str
     keys: tuple[ScenarioKey, ...]
+
+
+class LegendEntry(BaseModel):
+    """One persistent legend row: a real resolved frame plus its meaning."""
+
+    model_config = ConfigDict(frozen=True)
+
+    label: str
+    frame: ScenarioFrame
 
 
 class ScenarioStep(BaseModel):
@@ -114,6 +136,8 @@ class ScenarioDocument(BaseModel):
     keys_per_bank: int
     fps_hint: int
     duration_ms: int
+    legend: tuple[LegendEntry, ...]
+    legend_note: str
     steps: tuple[ScenarioStep, ...]
 
 
@@ -212,6 +236,16 @@ def _press_lines(
     return tuple(lines)
 
 
+def bank_display(bank: int) -> str:
+    """The one-based user-facing bank name: ``Bank 1 · Agents 1–6``.
+
+    Only presentation is added here; the agent range still comes from the
+    real :func:`bank_label` helper.
+    """
+    agents_range = bank_label(bank).replace("-", "\u2013")
+    return f"Bank {bank + 1} \u00b7 {agents_range}"
+
+
 def _banks(snapshot: Snapshot | None, connected: bool) -> tuple[ScenarioBank, ...]:
     """Every existing bank, fully rendered by the real board renderer."""
     banks = []
@@ -226,8 +260,33 @@ def _banks(snapshot: Snapshot | None, connected: bool) -> tuple[ScenarioBank, ..
             )
             for key in range(KEYS_PER_BANK)
         )
-        banks.append(ScenarioBank(index=bank, label=bank_label(bank), keys=keys))
+        banks.append(
+            ScenarioBank(index=bank, label=bank_label(bank), display=bank_display(bank), keys=keys)
+        )
     return tuple(banks)
+
+
+def _legend() -> tuple[LegendEntry, ...]:
+    """The persistent key legend, every swatch a real resolved frame.
+
+    Occupied looks go through the real :func:`slot_frame`; the empty and
+    link-down looks are the renderer's own module constants. Nothing here is
+    a second palette.
+    """
+
+    def sample(status: DeckStatus, *, unread: bool) -> ScenarioFrame:
+        session = _Session(number=1, slot=1, status=status, unread=unread)
+        return _frame_payload(slot_frame(_slot_view(session)))
+
+    return (
+        LegendEntry(label="empty", frame=_frame_payload(EMPTY_FRAME)),
+        LegendEntry(label="idle", frame=sample(DeckStatus.IDLE, unread=False)),
+        LegendEntry(label="running", frame=sample(DeckStatus.RUNNING, unread=False)),
+        LegendEntry(label="completed", frame=sample(DeckStatus.COMPLETED, unread=True)),
+        LegendEntry(label="failed / timeout", frame=sample(DeckStatus.FAILED, unread=True)),
+        LegendEntry(label="cancelled", frame=sample(DeckStatus.CANCELLED, unread=True)),
+        LegendEntry(label="link down", frame=_frame_payload(LINK_DOWN_FRAME)),
+    )
 
 
 # -- the scripted timeline ---------------------------------------------------------
@@ -302,13 +361,13 @@ def build_scenario() -> ScenarioDocument:
 
     t.step(
         0,
-        "Ghost Deck starting - server link down",
+        "Ghost Deck starting \u00b7 server link down",
         connected=False,
-        events=("mac client starting on bank 0 (Agents 1-6)", "feed: connecting"),
+        events=(f"mac client starting on {bank_display(0)}", "feed: connecting"),
     )
     t.step(
         2400,
-        "Connected - no sessions yet",
+        "Connected \u00b7 no sessions yet",
         connected=True,
         bump_revision=True,
         events=("feed: live revision=1", "board: no active sessions"),
@@ -317,7 +376,7 @@ def build_scenario() -> ScenarioDocument:
     first = t.dispatch(DeckStatus.IDLE)
     t.step(
         4800,
-        "Dispatch lands on sticky slot 1 - idle",
+        "Dispatch lands on sticky slot 1 \u00b7 idle",
         connected=True,
         bump_revision=True,
         events=(f"dispatch: sim-repo-{first.number:02d} -> slot {first.slot}",),
@@ -334,7 +393,7 @@ def build_scenario() -> ScenarioDocument:
     second = t.dispatch(DeckStatus.RUNNING)
     t.step(
         8800,
-        "Second session fills slot 2 - slot 1 never shifts",
+        "Second session fills slot 2 \u00b7 slot 1 never shifts",
         connected=True,
         bump_revision=True,
         events=(f"dispatch: sim-repo-{second.number:02d} -> slot {second.slot}",),
@@ -351,7 +410,7 @@ def build_scenario() -> ScenarioDocument:
     t.transition(1, DeckStatus.COMPLETED, unread=True)
     t.step(
         12400,
-        "Slot 1 completed - unread",
+        "Slot 1 completed \u00b7 unread",
         connected=True,
         bump_revision=True,
         events=("status: slot 1 completed (unread)",),
@@ -359,7 +418,7 @@ def build_scenario() -> ScenarioDocument:
     t.transition(2, DeckStatus.FAILED, unread=True)
     t.step(
         14200,
-        "Slot 2 failed - unread",
+        "Slot 2 failed \u00b7 unread",
         connected=True,
         bump_revision=True,
         events=("status: slot 2 failed (unread)",),
@@ -367,7 +426,7 @@ def build_scenario() -> ScenarioDocument:
     t.transition(3, DeckStatus.CANCELLED, unread=True)
     t.step(
         16000,
-        "Slot 3 cancelled - unread",
+        "Slot 3 cancelled \u00b7 unread",
         connected=True,
         bump_revision=True,
         events=("status: slot 3 cancelled (unread)",),
@@ -375,14 +434,14 @@ def build_scenario() -> ScenarioDocument:
 
     t.step(
         17600,
-        "Key 1 pressed - deep link and ack, simulated only",
+        "Key 1 pressed \u00b7 deep link and ack \u00b7 simulated only",
         connected=True,
         pressed_key=0,
     )
     t.transition(1, DeckStatus.COMPLETED, unread=False)
     t.step(
         19200,
-        "Slot 1 acknowledged - dims to the grace look",
+        "Slot 1 acknowledged \u00b7 dims to the grace look",
         connected=True,
         bump_revision=True,
         events=("status: slot 1 acknowledged - dimmed",),
@@ -392,7 +451,7 @@ def build_scenario() -> ScenarioDocument:
         t.dispatch(status)
     t.step(
         20800,
-        "Seven sessions - a second bank exists",
+        "Seven sessions \u00b7 a second bank exists",
         connected=True,
         bump_revision=True,
         events=(
@@ -404,30 +463,30 @@ def build_scenario() -> ScenarioDocument:
     )
     t.step(
         22600,
-        "Dial clockwise - bank 1 (Agents 7-12)",
+        f"Dial clockwise \u00b7 {bank_display(1)}",
         connected=True,
         bank=1,
         dial="cw",
-        events=("dial: bank 1 (Agents 7-12)",),
+        events=(f"dial: {bank_display(1)}",),
     )
     t.step(
         24400,
-        "Dial press - back to bank 0 (Agents 1-6)",
+        f"Dial press \u00b7 back to {bank_display(0)}",
         connected=True,
         bank=0,
         dial="press",
-        events=("dial: press -> bank 0 (Agents 1-6)",),
+        events=(f"dial: press -> {bank_display(0)}",),
     )
 
     t.step(
         26200,
-        "Network loss - the whole board breathes amber",
+        "Network loss \u00b7 the whole board breathes amber",
         connected=False,
         events=("feed: stream lost - retrying", "board: link-down overlay"),
     )
     t.step(
         28000,
-        "Reconnected - latest full board restored",
+        "Reconnected \u00b7 Bank 1 restored \u00b7 revision 10",
         connected=True,
         events=("feed: live revision=10", "board: current snapshot rendered"),
     )
@@ -440,6 +499,8 @@ def build_scenario() -> ScenarioDocument:
         keys_per_bank=KEYS_PER_BANK,
         fps_hint=FPS_HINT,
         duration_ms=30000,
+        legend=_legend(),
+        legend_note=(f"acknowledged terminal dims to {round(ACKED_BRIGHTNESS * 100)}% brightness"),
         steps=t.steps(),
     )
 

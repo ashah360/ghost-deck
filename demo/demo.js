@@ -19,7 +19,7 @@
   const PRESS_MS = 260; // scripted keycap depress window
   const DIAL_MS = 300; // dial rotation settle window
   const DIAL_STEP_DEG = 40;
-  const LOG_LINES = 11;
+  const LOG_LINES = 7;
 
   const steps = SCENARIO.steps;
   const durationMs = SCENARIO.duration_ms;
@@ -76,16 +76,24 @@
     return step.banks[index];
   }
 
+  // Relative luminance of the hue, used only to normalize the visual halo:
+  // bright hues (white especially) bloom less so no state looks overexposed.
+  // The LED fill itself always keeps the exact resolved brightness.
+  function perceivedLuminance(rgb) {
+    return (0.2126 * rgb.r + 0.7152 * rgb.g + 0.0722 * rgb.b) / 255;
+  }
+
   function paintKey(keyEl, key, ms) {
     const frame = key.frame;
     const mod = frame.effect === "shallow-breath" ? breathMod(ms, frame.speed) : 1;
     const lum = clamp(frame.brightness * mod, 0, 1);
     const rgb = hexToRgb(frame.color);
+    const halo = lum * (1 - 0.45 * perceivedLuminance(rgb));
     keyEl.style.setProperty("--led-rgb", rgb.r + ", " + rgb.g + ", " + rgb.b);
     keyEl.style.setProperty("--led-a", (0.05 + 0.95 * lum).toFixed(4));
-    keyEl.style.setProperty("--glow-a", (0.55 * lum).toFixed(4));
-    keyEl.style.setProperty("--glow-r", (8 + 48 * lum).toFixed(1) + "px");
-    keyEl.style.setProperty("--glow-s", (2 + 10 * lum).toFixed(1) + "px");
+    keyEl.style.setProperty("--glow-a", (0.5 * halo).toFixed(4));
+    keyEl.style.setProperty("--glow-r", (8 + 40 * halo).toFixed(1) + "px");
+    keyEl.style.setProperty("--glow-s", (2 + 8 * halo).toFixed(1) + "px");
     keyEl.dataset.color = frame.color;
     keyEl.dataset.effect = frame.effect;
     keyEl.dataset.brightness = String(frame.brightness);
@@ -146,7 +154,7 @@
     el.linkText.textContent = step.connected ? "live" : "link down";
     el.linkDot.classList.toggle("live", step.connected);
     el.linkDot.classList.toggle("down", !step.connected);
-    el.bankText.textContent = bank.label;
+    el.bankText.textContent = bank.display;
     el.revisionText.textContent = step.revision === null ? "\u2014" : String(step.revision);
     renderLog(index);
 
@@ -232,9 +240,34 @@
       next = 0;
     }
     bankOverride = next;
-    const bank = step.banks[next];
-    userLog.push("dial: bank " + bank.index + " (" + bank.label + ")");
+    userLog.push("dial: " + step.banks[next].display);
     renderAt(currentMs);
+  }
+
+  // The persistent key legend: swatches painted straight from the resolved
+  // frames the scenario carries — no second palette or status map lives here.
+  function initLegend() {
+    const list = document.getElementById("legend");
+    for (const entry of SCENARIO.legend) {
+      const item = document.createElement("li");
+      const swatch = document.createElement("span");
+      swatch.className = "swatch";
+      const fill = document.createElement("span");
+      fill.className = "fill";
+      const rgb = hexToRgb(entry.frame.color);
+      const alpha = (0.05 + 0.95 * entry.frame.brightness).toFixed(4);
+      fill.style.backgroundColor =
+        "rgba(" + rgb.r + ", " + rgb.g + ", " + rgb.b + ", " + alpha + ")";
+      swatch.dataset.color = entry.frame.color;
+      swatch.dataset.effect = entry.frame.effect;
+      swatch.appendChild(fill);
+      const label = document.createElement("span");
+      label.textContent = entry.label;
+      item.appendChild(swatch);
+      item.appendChild(label);
+      list.appendChild(item);
+    }
+    document.getElementById("legend-note").textContent = SCENARIO.legend_note;
   }
 
   // -- stage scaling (interactive) --------------------------------------------
@@ -303,6 +336,7 @@
 
     window.addEventListener("resize", fitStage);
     fitStage();
+    initLegend();
     renderAt(0);
     readyResolve();
   }

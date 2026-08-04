@@ -130,8 +130,9 @@ def test_colors_and_effects_track_the_real_renderer(browser: Any) -> None:
     data = key_data(page, 0)
     assert (data["color"], data["brightness"], data["lum"]) == ("#00FF4C", "0.25", "0.2500")
 
-    seek(page, 23000)  # dial moved to bank 1
-    assert page.inner_text("#bank-text") == "Agents 7-12"
+    seek(page, 23000)  # dial moved to Bank 2, slot 7 lit
+    assert page.inner_text("#bank-text") == "Bank 2 \u00b7 Agents 7\u201312"
+    assert page.inner_text("#caption") == "Dial clockwise \u00b7 Bank 2 \u00b7 Agents 7\u201312"
     assert key_data(page, 0)["color"] == "#304FFE"
     assert key_data(page, 0)["slot"] == "7"
 
@@ -140,7 +141,9 @@ def test_colors_and_effects_track_the_real_renderer(browser: Any) -> None:
     assert key_data(page, 3)["color"] == "#FF6D00"
 
     seek(page, 29000)  # reconnect: latest full bank
-    assert page.inner_text("#bank-text") == "Agents 1-6"
+    assert page.inner_text("#bank-text") == "Bank 1 \u00b7 Agents 1\u20136"
+    assert page.inner_text("#caption") == "Reconnected \u00b7 Bank 1 restored \u00b7 revision 10"
+    assert page.inner_text("#link-text") == "live"
     assert page.inner_text("#revision-text") == "10"
     assert key_data(page, 0)["lum"] == "0.2500"
     page.context.close()
@@ -189,14 +192,34 @@ def test_key_click_logs_simulated_deep_link_and_never_navigates(browser: Any) ->
 def test_dial_buttons_page_through_resolved_banks(browser: Any) -> None:
     page, _ = new_page(browser)
     seek(page, 21500)  # two banks exist, scripted bank 0
-    assert page.inner_text("#bank-text") == "Agents 1-6"
+    assert page.inner_text("#bank-text") == "Bank 1 \u00b7 Agents 1\u20136"
     page.click("#btn-dial-cw")
-    assert page.inner_text("#bank-text") == "Agents 7-12"
+    assert page.inner_text("#bank-text") == "Bank 2 \u00b7 Agents 7\u201312"
     assert key_data(page, 0)["slot"] == "7"
-    assert "dial: bank 1 (Agents 7-12)" in page.inner_text("#log")
+    assert "dial: Bank 2 \u00b7 Agents 7\u201312" in page.inner_text("#log")
     page.click("#btn-dial-press")
-    assert page.inner_text("#bank-text") == "Agents 1-6"
+    assert page.inner_text("#bank-text") == "Bank 1 \u00b7 Agents 1\u20136"
     assert key_data(page, 0)["slot"] == "1"
+    page.context.close()
+
+
+def test_legend_renders_the_scenario_frames_only(browser: Any) -> None:
+    page, _ = new_page(browser)
+    rows = page.evaluate(
+        "() => [...document.querySelectorAll('#legend li')].map(li => ({"
+        "  label: li.lastChild.textContent,"
+        "  color: li.querySelector('.swatch').dataset.color,"
+        "  effect: li.querySelector('.swatch').dataset.effect,"
+        "}))"
+    )
+    expected = page.evaluate(
+        "() => window.GHOST_DECK_SCENARIO.legend.map(e => ({"
+        "  label: e.label, color: e.frame.color, effect: e.frame.effect,"
+        "}))"
+    )
+    assert rows == expected
+    assert len(rows) == 7
+    assert page.inner_text("#legend-note") == "acknowledged terminal dims to 25% brightness"
     page.context.close()
 
 

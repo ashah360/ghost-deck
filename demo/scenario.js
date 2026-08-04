@@ -4,6 +4,72 @@ window.GHOST_DECK_SCENARIO = {
   "duration_ms": 30000,
   "fps_hint": 30,
   "keys_per_bank": 6,
+  "legend": [
+    {
+      "frame": {
+        "brightness": 0.1,
+        "color": "#FFFFFF",
+        "effect": "shallow-breath",
+        "speed": 0.25
+      },
+      "label": "empty"
+    },
+    {
+      "frame": {
+        "brightness": 1.0,
+        "color": "#FFFFFF",
+        "effect": "solid",
+        "speed": 0.0
+      },
+      "label": "idle"
+    },
+    {
+      "frame": {
+        "brightness": 1.0,
+        "color": "#304FFE",
+        "effect": "solid",
+        "speed": 0.0
+      },
+      "label": "running"
+    },
+    {
+      "frame": {
+        "brightness": 1.0,
+        "color": "#00FF4C",
+        "effect": "solid",
+        "speed": 0.0
+      },
+      "label": "completed"
+    },
+    {
+      "frame": {
+        "brightness": 1.0,
+        "color": "#FF0033",
+        "effect": "solid",
+        "speed": 0.0
+      },
+      "label": "failed / timeout"
+    },
+    {
+      "frame": {
+        "brightness": 1.0,
+        "color": "#FF6D00",
+        "effect": "solid",
+        "speed": 0.0
+      },
+      "label": "cancelled"
+    },
+    {
+      "frame": {
+        "brightness": 1.0,
+        "color": "#FF6D00",
+        "effect": "shallow-breath",
+        "speed": 0.25
+      },
+      "label": "link down"
+    }
+  ],
+  "legend_note": "acknowledged terminal dims to 25% brightness",
   "protocol_version": 1,
   "schema": "ghost-deck-demo/1",
   "steps": [
@@ -12,6 +78,7 @@ window.GHOST_DECK_SCENARIO = {
       "bank": 0,
       "banks": [
         {
+          "display": "Bank 1 \u00b7 Agents 1\u20136",
           "index": 0,
           "keys": [
             {
@@ -96,11 +163,11 @@ window.GHOST_DECK_SCENARIO = {
           "label": "Agents 1-6"
         }
       ],
-      "caption": "Ghost Deck starting - server link down",
+      "caption": "Ghost Deck starting \u00b7 server link down",
       "connected": false,
       "dial": null,
       "events": [
-        "mac client starting on bank 0 (Agents 1-6)",
+        "mac client starting on Bank 1 \u00b7 Agents 1\u20136",
         "feed: connecting"
       ],
       "pressed_key": null,
@@ -111,6 +178,7 @@ window.GHOST_DECK_SCENARIO = {
       "bank": 0,
       "banks": [
         {
+          "display": "Bank 1 \u00b7 Agents 1\u20136",
           "index": 0,
           "keys": [
             {
@@ -195,7 +263,7 @@ window.GHOST_DECK_SCENARIO = {
           "label": "Agents 1-6"
         }
       ],
-      "caption": "Connected - no sessions yet",
+      "caption": "Connected \u00b7 no sessions yet",
       "connected": true,
       "dial": null,
       "events": [
@@ -210,6 +278,7 @@ window.GHOST_DECK_SCENARIO = {
       "bank": 0,
       "banks": [
         {
+          "display": "Bank 1 \u00b7 Agents 1\u20136",
           "index": 0,
           "keys": [
             {
@@ -294,7 +363,7 @@ window.GHOST_DECK_SCENARIO = {
           "label": "Agents 1-6"
         }
       ],
-      "caption": "Dispatch lands on sticky slot 1 - idle",
+      "caption": "Dispatch lands on sticky slot 1 \u00b7 idle",
       "connected": true,
       "dial": null,
       "events": [
@@ -308,6 +377,7 @@ window.GHOST_DECK_SCENARIO = {
       "bank": 0,
       "banks": [
         {
+          "display": "Bank 1 \u00b7 Agents 1\u20136",
           "index": 0,
           "keys": [
             {
@@ -406,6 +476,7 @@ window.GHOST_DECK_SCENARIO = {
       "bank": 0,
       "banks": [
         {
+          "display": "Bank 1 \u00b7 Agents 1\u20136",
           "index": 0,
           "keys": [
             {
@@ -490,7 +561,7 @@ window.GHOST_DECK_SCENARIO = {
           "label": "Agents 1-6"
         }
       ],
-      "caption": "Second session fills slot 2 - slot 1 never shifts",
+      "caption": "Second session fills slot 2 \u00b7 slot 1 never shifts",
       "connected": true,
       "dial": null,
       "events": [
@@ -504,6 +575,7 @@ window.GHOST_DECK_SCENARIO = {
       "bank": 0,
       "banks": [
         {
+          "display": "Bank 1 \u00b7 Agents 1\u20136",
           "index": 0,
           "keys": [
             {
@@ -602,6 +674,7 @@ window.GHOST_DECK_SCENARIO = {
       "bank": 0,
       "banks": [
         {
+          "display": "Bank 1 \u00b7 Agents 1\u20136",
           "index": 0,
           "keys": [
             {
@@ -687,7 +760,7 @@ window.GHOST_DECK_SCENARIO = {
           "label": "Agents 1-6"
         }
       ],
-      "caption": "Slot 1 completed - unread",
+      "caption": "Slot 1 completed \u00b7 unread",
       "connected": true,
       "dial": null,
       "events": [
@@ -701,6 +774,7 @@ window.GHOST_DECK_SCENARIO = {
       "bank": 0,
       "banks": [
         {
+          "display": "Bank 1 \u00b7 Agents 1\u20136",
           "index": 0,
           "keys": [
             {
@@ -787,7 +861,7 @@ window.GHOST_DECK_SCENARIO = {
           "label": "Agents 1-6"
         }
       ],
-      "caption": "Slot 2 failed - unread",
+      "caption": "Slot 2 failed \u00b7 unread",
       "connected": true,
       "dial": null,
       "events": [
@@ -801,6 +875,7 @@ window.GHOST_DECK_SCENARIO = {
       "bank": 0,
       "banks": [
         {
+          "display": "Bank 1 \u00b7 Agents 1\u20136",
           "index": 0,
           "keys": [
             {
@@ -888,7 +963,7 @@ window.GHOST_DECK_SCENARIO = {
           "label": "Agents 1-6"
         }
       ],
-      "caption": "Slot 3 cancelled - unread",
+      "caption": "Slot 3 cancelled \u00b7 unread",
       "connected": true,
       "dial": null,
       "events": [
@@ -902,6 +977,7 @@ window.GHOST_DECK_SCENARIO = {
       "bank": 0,
       "banks": [
         {
+          "display": "Bank 1 \u00b7 Agents 1\u20136",
           "index": 0,
           "keys": [
             {
@@ -989,7 +1065,7 @@ window.GHOST_DECK_SCENARIO = {
           "label": "Agents 1-6"
         }
       ],
-      "caption": "Key 1 pressed - deep link and ack, simulated only",
+      "caption": "Key 1 pressed \u00b7 deep link and ack \u00b7 simulated only",
       "connected": true,
       "dial": null,
       "events": [
@@ -1004,6 +1080,7 @@ window.GHOST_DECK_SCENARIO = {
       "bank": 0,
       "banks": [
         {
+          "display": "Bank 1 \u00b7 Agents 1\u20136",
           "index": 0,
           "keys": [
             {
@@ -1090,7 +1167,7 @@ window.GHOST_DECK_SCENARIO = {
           "label": "Agents 1-6"
         }
       ],
-      "caption": "Slot 1 acknowledged - dims to the grace look",
+      "caption": "Slot 1 acknowledged \u00b7 dims to the grace look",
       "connected": true,
       "dial": null,
       "events": [
@@ -1104,6 +1181,7 @@ window.GHOST_DECK_SCENARIO = {
       "bank": 0,
       "banks": [
         {
+          "display": "Bank 1 \u00b7 Agents 1\u20136",
           "index": 0,
           "keys": [
             {
@@ -1190,6 +1268,7 @@ window.GHOST_DECK_SCENARIO = {
           "label": "Agents 1-6"
         },
         {
+          "display": "Bank 2 \u00b7 Agents 7\u201312",
           "index": 1,
           "keys": [
             {
@@ -1274,7 +1353,7 @@ window.GHOST_DECK_SCENARIO = {
           "label": "Agents 7-12"
         }
       ],
-      "caption": "Seven sessions - a second bank exists",
+      "caption": "Seven sessions \u00b7 a second bank exists",
       "connected": true,
       "dial": null,
       "events": [
@@ -1291,6 +1370,7 @@ window.GHOST_DECK_SCENARIO = {
       "bank": 1,
       "banks": [
         {
+          "display": "Bank 1 \u00b7 Agents 1\u20136",
           "index": 0,
           "keys": [
             {
@@ -1377,6 +1457,7 @@ window.GHOST_DECK_SCENARIO = {
           "label": "Agents 1-6"
         },
         {
+          "display": "Bank 2 \u00b7 Agents 7\u201312",
           "index": 1,
           "keys": [
             {
@@ -1461,11 +1542,11 @@ window.GHOST_DECK_SCENARIO = {
           "label": "Agents 7-12"
         }
       ],
-      "caption": "Dial clockwise - bank 1 (Agents 7-12)",
+      "caption": "Dial clockwise \u00b7 Bank 2 \u00b7 Agents 7\u201312",
       "connected": true,
       "dial": "cw",
       "events": [
-        "dial: bank 1 (Agents 7-12)"
+        "dial: Bank 2 \u00b7 Agents 7\u201312"
       ],
       "pressed_key": null,
       "revision": 10
@@ -1475,6 +1556,7 @@ window.GHOST_DECK_SCENARIO = {
       "bank": 0,
       "banks": [
         {
+          "display": "Bank 1 \u00b7 Agents 1\u20136",
           "index": 0,
           "keys": [
             {
@@ -1561,6 +1643,7 @@ window.GHOST_DECK_SCENARIO = {
           "label": "Agents 1-6"
         },
         {
+          "display": "Bank 2 \u00b7 Agents 7\u201312",
           "index": 1,
           "keys": [
             {
@@ -1645,11 +1728,11 @@ window.GHOST_DECK_SCENARIO = {
           "label": "Agents 7-12"
         }
       ],
-      "caption": "Dial press - back to bank 0 (Agents 1-6)",
+      "caption": "Dial press \u00b7 back to Bank 1 \u00b7 Agents 1\u20136",
       "connected": true,
       "dial": "press",
       "events": [
-        "dial: press -> bank 0 (Agents 1-6)"
+        "dial: press -> Bank 1 \u00b7 Agents 1\u20136"
       ],
       "pressed_key": null,
       "revision": 10
@@ -1659,6 +1742,7 @@ window.GHOST_DECK_SCENARIO = {
       "bank": 0,
       "banks": [
         {
+          "display": "Bank 1 \u00b7 Agents 1\u20136",
           "index": 0,
           "keys": [
             {
@@ -1743,6 +1827,7 @@ window.GHOST_DECK_SCENARIO = {
           "label": "Agents 1-6"
         },
         {
+          "display": "Bank 2 \u00b7 Agents 7\u201312",
           "index": 1,
           "keys": [
             {
@@ -1827,7 +1912,7 @@ window.GHOST_DECK_SCENARIO = {
           "label": "Agents 7-12"
         }
       ],
-      "caption": "Network loss - the whole board breathes amber",
+      "caption": "Network loss \u00b7 the whole board breathes amber",
       "connected": false,
       "dial": null,
       "events": [
@@ -1842,6 +1927,7 @@ window.GHOST_DECK_SCENARIO = {
       "bank": 0,
       "banks": [
         {
+          "display": "Bank 1 \u00b7 Agents 1\u20136",
           "index": 0,
           "keys": [
             {
@@ -1928,6 +2014,7 @@ window.GHOST_DECK_SCENARIO = {
           "label": "Agents 1-6"
         },
         {
+          "display": "Bank 2 \u00b7 Agents 7\u201312",
           "index": 1,
           "keys": [
             {
@@ -2012,7 +2099,7 @@ window.GHOST_DECK_SCENARIO = {
           "label": "Agents 7-12"
         }
       ],
-      "caption": "Reconnected - latest full board restored",
+      "caption": "Reconnected \u00b7 Bank 1 restored \u00b7 revision 10",
       "connected": true,
       "dial": null,
       "events": [

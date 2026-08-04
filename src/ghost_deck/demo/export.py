@@ -17,8 +17,8 @@ Pipeline, all local and offline:
 4. Encode ``artifacts/ghost-deck-demo.mp4`` (H.264 yuv420p 1920x1080 30 fps,
    no audio) and an optimized smaller ``artifacts/ghost-deck-demo.gif``.
 5. Verify both with ffprobe (codec, dimensions, frame rate, duration, frame
-   counts, no audio) and write a first/middle/final contact sheet PNG for
-   visual review.
+   counts, no audio) and write a 2x2 1920x1080 contact sheet PNG — opening
+   link-down, mixed outcomes, Bank 2, final reconnect — for visual review.
 
 ``artifacts/`` is git-ignored; the videos are local deliverables only.
 """
@@ -37,7 +37,12 @@ from pathlib import Path
 
 from playwright.sync_api import sync_playwright
 
-from .scenario import FPS_HINT, write_demo_files
+from .scenario import (
+    BANK_TWO_LANDMARK_MS,
+    FPS_HINT,
+    OUTCOMES_LANDMARK_MS,
+    write_demo_files,
+)
 
 WIDTH = 1920
 HEIGHT = 1080
@@ -189,15 +194,25 @@ def encode_gif(frames_dir: Path, out: Path) -> None:
     )
 
 
+def contact_sheet_picks(frame_count: int) -> tuple[int, int, int, int]:
+    """The four review beats: first, mixed outcomes, Bank 2, final reconnect."""
+
+    def at(landmark_ms: int) -> int:
+        return min(round(landmark_ms / 1000 * FPS_HINT), frame_count - 1)
+
+    return (0, at(OUTCOMES_LANDMARK_MS), at(BANK_TWO_LANDMARK_MS), frame_count - 1)
+
+
 def write_contact_sheet(frames_dir: Path, frame_count: int, out: Path) -> tuple[int, ...]:
-    """First/middle/final frames side by side for visual review."""
-    picks = (0, frame_count // 2, frame_count - 1)
+    """A 2x2 1920x1080 grid of the four review beats; returns their indices."""
+    picks = contact_sheet_picks(frame_count)
     argv = ["ffmpeg", "-y"]
     for pick in picks:
         argv += ["-i", str(frames_dir / f"frame_{pick:05d}.png")]
     argv += [
         "-filter_complex",
-        "[0:v][1:v][2:v]hstack=inputs=3,scale=1920:-1",
+        "[0:v][1:v]hstack=inputs=2[top];[2:v][3:v]hstack=inputs=2[bottom];"
+        "[top][bottom]vstack=inputs=2,scale=1920:1080",
         str(out),
     ]
     _run(argv)
@@ -317,7 +332,7 @@ def run_export(
 
     progress(verify_mp4(mp4_path, frame_count))
     progress(verify_gif(gif_path, duration_ms))
-    progress(f"{sheet_path.name}: frames {picks} side by side")
+    progress(f"{sheet_path.name}: 2x2 grid of frames {picks}")
     for pick in picks:
         frame = frames_dir / f"frame_{pick:05d}.png"
         progress(f"  frame_{pick:05d}.png sha256={_sha256(frame)[:16]}...")
