@@ -220,6 +220,7 @@ class DeckServer:
         self._runner = runner
         self._tasks = tasks
         self._stopping = stopping
+        self._stopped = False
 
     @property
     def port(self) -> int:
@@ -229,6 +230,9 @@ class DeckServer:
 
     async def stop(self) -> None:
         """Graceful shutdown: wake SSE clients, stop loops, close the site."""
+        if self._stopped:
+            return
+        self._stopped = True
         self.service.close()
         self._stopping.set()
         await asyncio.gather(*self._tasks)

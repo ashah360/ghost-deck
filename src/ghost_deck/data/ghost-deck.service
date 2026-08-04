@@ -1,8 +1,8 @@
 # Ghost Deck server sidecar — systemd user unit template.
 #
-# Rendered by `ghost-deck install-server --dry-run`; every ${placeholder}
-# is substituted with an explicit absolute path so the unit never depends
-# on PATH or a shell environment.
+# Rendered by `ghost-deck install-server --dry-run`; every placeholder is
+# substituted with an explicit absolute path so the unit never depends on
+# PATH or a shell environment.
 #
 # This unit intentionally declares no dependency on any Ghost/Hermes unit:
 # the sidecar watches the persisted registry file and serves last-good
