@@ -21,10 +21,14 @@ with the version rechecked inside the transaction. In production the
 database lives outside ``~/.hermes`` (see :func:`default_state_path`);
 tests inject temporary paths.
 
-The database's parent directory is treated as Deck-owned private state:
-:meth:`DeckStore.open` enforces ``0700`` on it and ``0600`` on the database
-file (new or pre-existing). SQLite creates its WAL/SHM sidecars with the
-database file's mode, and the private directory covers them regardless.
+The database's parent directory is Deck-owned private state: a directory
+:meth:`DeckStore.open` creates is born ``0700``; a pre-existing directory
+must already be owner-private or the open is refused with an actionable
+``PermissionError``. Deck never chmods a directory it did not create —
+mutating a caller-supplied parent such as ``/tmp`` or ``$HOME`` would be
+dangerous. The database file itself is created (or tightened) to ``0600``
+before SQLite touches it; the WAL/SHM sidecars inherit that mode, and the
+private directory covers them regardless.
 """
 
 from __future__ import annotations
@@ -33,6 +37,7 @@ import fcntl
 import json
 import os
 import sqlite3
+import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -125,6 +130,24 @@ def default_state_path() -> Path:
     return base / "ghost-deck" / "deck.sqlite3"
 
 
+def _require_private_dir(state_dir: Path) -> None:
+    """Refuse a pre-existing state directory that is not owner-private.
+
+    Deck never chmods a directory it did not create: tightening a
+    caller-supplied parent (worst case ``/tmp`` or ``$HOME``) would be
+    dangerous, and for system directories impossible.
+    """
+    info = state_dir.stat()
+    mode = stat.S_IMODE(info.st_mode)
+    if info.st_uid != os.geteuid() or mode & 0o077:
+        raise PermissionError(
+            f"state directory {state_dir} is not private (mode {mode:o}); Ghost Deck keeps "
+            "its database in an owner-only (0700) directory it owns. Point --state inside "
+            "a private directory (e.g. one made with `mktemp -d`) or use the default "
+            f"location {default_state_path()}"
+        )
+
+
 def _row_to_session(row: sqlite3.Row) -> SessionRow:
     return SessionRow(
         uid=row["uid"],
@@ -165,8 +188,15 @@ class DeckStore:
     def open(cls, path: str | Path) -> DeckStore:
         db_path = Path(path)
         state_dir = db_path.parent
-        state_dir.mkdir(parents=True, exist_ok=True)
-        os.chmod(state_dir, 0o700)
+        try:
+            # A directory Deck creates is private from birth (0700 minus
+            # umask, then normalized), so a concurrent open racing this one
+            # never observes a loose intermediate state.
+            state_dir.mkdir(mode=0o700, parents=True)
+        except FileExistsError:
+            _require_private_dir(state_dir)
+        else:
+            os.chmod(state_dir, 0o700)
         # Create (or tighten) the database file with owner-only permissions
         # *before* SQLite touches it: the WAL/SHM sidecars inherit the
         # database file's mode, and the 0700 directory covers them anyway.

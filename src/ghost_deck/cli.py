@@ -57,7 +57,12 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     now = time.time()
     read = load_registry(registry_path)
-    with DeckStore.open(state_path) as store:
+    try:
+        store = DeckStore.open(state_path)
+    except PermissionError as exc:
+        print(f"ghost-deck: {exc}", file=sys.stderr)
+        return 2
+    with store:
         reconcile(store, read, now)
         sweep(store, now)
         print(build_snapshot(store, now).model_dump_json(indent=2))

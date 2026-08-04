@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import stat
 from pathlib import Path
 
 import pytest
@@ -60,6 +61,32 @@ def test_missing_registry_still_prints_degraded_snapshot(
     snapshot = json.loads(capsys.readouterr().out)
     assert snapshot["health"]["registry"] == "missing"
     assert snapshot["slots"] == []
+
+
+def test_shared_state_directory_is_rejected_actionably(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o1777)  # like /tmp
+
+    exit_code = main(
+        [
+            "snapshot",
+            "--registry",
+            str(REGISTRY_FIXTURE),
+            "--state",
+            str(shared / "deck.sqlite3"),
+        ]
+    )
+
+    err = capsys.readouterr().err
+    assert exit_code == 2
+    assert "not private" in err
+    assert "mktemp -d" in err
+    # The shared directory was never chmodded and nothing was created in it.
+    assert stat.S_IMODE(shared.stat().st_mode) == 0o1777
+    assert list(shared.iterdir()) == []
 
 
 def test_state_under_hermes_is_refused(

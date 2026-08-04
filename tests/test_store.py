@@ -89,16 +89,39 @@ def test_state_dir_and_database_are_private(tmp_path: Path) -> None:
         assert _mode(wal) == 0o600
 
 
-def test_loose_permissions_are_tightened_on_reopen(tmp_path: Path) -> None:
-    state_dir = tmp_path / "state"
+def test_preexisting_private_dir_works_without_chmod_side_effects(tmp_path: Path) -> None:
+    state_dir = tmp_path / "private"
+    state_dir.mkdir(mode=0o700)
     db_path = state_dir / "deck.sqlite3"
+
+    with DeckStore.open(db_path) as store, store.write():
+        store.insert(make_row("uid-a", "handle-a", slot=1))
+
+    assert _mode(state_dir) == 0o700
+    assert _mode(db_path) == 0o600
+
+
+def test_shared_preexisting_dir_is_rejected_without_being_touched(tmp_path: Path) -> None:
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    shared.chmod(0o1777)  # world-writable with sticky bit, exactly like /tmp
+    db_path = shared / "deck.sqlite3"
+
+    with pytest.raises(PermissionError, match="0700"):
+        DeckStore.open(db_path)
+
+    # The caller's directory was never chmodded and nothing was created in it.
+    assert _mode(shared) == 0o1777
+    assert list(shared.iterdir()) == []
+
+
+def test_loose_db_file_is_tightened_on_reopen(tmp_path: Path) -> None:
+    db_path = tmp_path / "state" / "deck.sqlite3"
     DeckStore.open(db_path).close()
-    state_dir.chmod(0o755)
     db_path.chmod(0o644)
 
     DeckStore.open(db_path).close()
 
-    assert _mode(state_dir) == 0o700
     assert _mode(db_path) == 0o600
 
 
