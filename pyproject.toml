@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ghost-deck"
-version = "0.3.0"
+version = "0.4.0"
 description = "Physical dashboard for Ghost-dispatched Cursor sessions on Codex Micro"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -22,8 +22,13 @@ ghost-deck = "ghost_deck.cli:main"
 # The Mac renderer's hardware transport. Pinned exactly: the physical
 # coexistence probe was verified against this release, and FreeMicro is
 # imported lazily so every other command works without it.
+#
+# rumps (BSD-3-Clause) draws the menu-bar watchdog's status item; it is
+# bounded to the 0.4 series, imported lazily, and marked darwin-only so the
+# extra still resolves cleanly on Linux dev machines.
 mac = [
   "freemicro==0.5.0",
+  "rumps>=0.4,<0.5; sys_platform == 'darwin'",
 ]
 dev = [
   "freemicro==0.5.0",
@@ -60,4 +65,10 @@ mypy_path = "src"
 # FreeMicro 0.5.0 ships no py.typed marker; its callables cross the seam as
 # untyped and are wrapped behind our own typed protocols.
 module = "freemicro.*"
+ignore_missing_imports = true
+
+[[tool.mypy.overrides]]
+# rumps ships no type information and only imports on macOS; it crosses the
+# menu-bar seam as Any inside RumpsUI, behind the typed MenuBarUI protocol.
+module = "rumps.*"
 ignore_missing_imports = true

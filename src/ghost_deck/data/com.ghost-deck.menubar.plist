@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Ghost Deck menu-bar watchdog LaunchAgent template, rendered by the
+  install-mac dry run (component: menubar).
+
+  KeepAlive/SuccessfulExit=false makes the Quit Menu Bar action honest: a
+  deliberate clean quit stays quit until the next login or bootstrap, while
+  a crash or nonzero exit is restarted. The watchdog still outlives the
+  client because it is an independent process with its own restart policy
+  and no ordering relation to the client agent. It reads only the health
+  file; there is no token and no network access.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.ghost-deck.menubar</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>${executable}</string>
+		<string>mac-menubar</string>
+		<string>--health-file</string>
+		<string>${health_file}</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>StandardOutPath</key>
+	<string>${stdout_path}</string>
+	<key>StandardErrorPath</key>
+	<string>${stderr_path}</string>
+</dict>
+</plist>

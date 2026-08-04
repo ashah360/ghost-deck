@@ -18,10 +18,26 @@
 ``mac``
     The macOS renderer: consume authenticated snapshots over SSE and drive
     the Codex Micro's six Agent Keys through FreeMicro. Refuses to start on
-    anything but macOS, before any hardware or network write.
+    anything but macOS, before any hardware or network write. With
+    ``--ssh-destination`` it also supervises the OpenSSH local forward that
+    carries the loopback API, and it always publishes a small health file
+    for the watchdog.
 
-The state database and the token file are refused under ``~/.hermes`` —
-Ghost Deck never writes there.
+``mac doctor``
+    Read-only environment checks for the Mac install. Reports and exits;
+    never creates, repairs, or writes anything.
+
+``mac-menubar``
+    The independent menu-bar watchdog: polls the health file and turns
+    visibly unhealthy when the controller dies. Separate process by design.
+
+``install-mac``
+    Render one of the two Mac LaunchAgent plists with explicit paths.
+    ``--dry-run`` only — like ``install-server``, this command never
+    mutates the machine.
+
+The state database, the token file, and the health file are refused under
+``~/.hermes`` — Ghost Deck never writes there.
 """
 
 from __future__ import annotations
@@ -29,6 +45,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import logging
+import shlex
 import shutil
 import sys
 import time
@@ -37,7 +54,17 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .auth import TokenFileError, default_token_path, ensure_token, read_token
+from .launchd import (
+    CLIENT_LABEL,
+    MENUBAR_LABEL,
+    default_agent_path,
+    default_log_dir,
+    render_client_plist,
+    render_menubar_plist,
+)
 from .lifecycle import sweep
+from .mac.health import default_health_path, ghost_deck_support_dir
+from .mac.tunnel import validate_destination, validate_forward_port
 from .reconcile import reconcile
 from .registry import default_registry_path, load_registry
 from .server import (
@@ -108,6 +135,34 @@ def _port(value: str) -> int:
             "or 0 to bind an ephemeral port (logged at startup)"
         )
     return port
+
+
+def _forward_port(value: str) -> int:
+    """A concrete forward port: 1-65535, never 0 (a forward needs a real port)."""
+    try:
+        return validate_forward_port(int(value), role="forward")
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            f"invalid port {value!r}: must be an integer between 1 and 65535"
+        ) from None
+
+
+def _ssh_destination(value: str) -> str:
+    try:
+        return validate_destination(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+
+
+def _url_port(url: str) -> int:
+    """The explicit or implied (http, 80) port of a validated server URL."""
+    port = urlsplit(url).port
+    return port if port is not None else 80
+
+
+def _default_mac_token_path() -> Path:
+    """Where the Mac install copies the server's token (see README)."""
+    return ghost_deck_support_dir() / "server-token"
 
 
 def _interval(value: str) -> float:
@@ -212,6 +267,7 @@ def _build_parser() -> argparse.ArgumentParser:
         "mac",
         help="drive the Codex Micro from server snapshots (macOS only)",
     )
+    mac.set_defaults(mac_command=None)
     mac.add_argument(
         "--server-url",
         type=_server_url,
@@ -224,7 +280,7 @@ def _build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="API bearer token file copied from the serving host "
-        f"(default: {default_token_path()})",
+        f"(default: {_default_mac_token_path()})",
     )
     mac.add_argument(
         "--stale-after",
@@ -232,6 +288,133 @@ def _build_parser() -> argparse.ArgumentParser:
         default=_DEFAULT_MAC_STALE_AFTER,
         help="seconds without a snapshot or heartbeat before the feed is "
         f"considered stale (default: {_DEFAULT_MAC_STALE_AFTER:g})",
+    )
+    mac.add_argument(
+        "--health-file",
+        type=Path,
+        default=None,
+        help="where the client publishes its health document for the "
+        f"menu-bar watchdog (default: {default_health_path()})",
+    )
+    mac.add_argument(
+        "--ssh-destination",
+        type=_ssh_destination,
+        default=None,
+        help="user@hostname of the serving box; when given, the client "
+        "supervises an OpenSSH local forward to the server's loopback port "
+        "(default: none — the loopback forward is managed manually)",
+    )
+    mac.add_argument(
+        "--ssh-local-port",
+        type=_forward_port,
+        default=None,
+        help="local end of the supervised forward; must match the "
+        "--server-url port (default: the --server-url port)",
+    )
+    mac.add_argument(
+        "--ssh-remote-port",
+        type=_forward_port,
+        default=None,
+        help=f"the server's loopback port on the serving box (default: {DEFAULT_PORT})",
+    )
+    mac_commands = mac.add_subparsers(dest="mac_command")
+    doctor = mac_commands.add_parser(
+        "doctor",
+        help="read-only checks of the Mac install; reports and exits, never fixes",
+    )
+    # These options share their destinations with the parent ``mac`` parser
+    # (both positions are supported). SUPPRESS is essential: argparse copies
+    # a subparser's parsed namespace over the parent's, so a plain default
+    # here would silently discard an explicit value given before "doctor".
+    doctor.add_argument(
+        "--server-url",
+        type=_server_url,
+        default=argparse.SUPPRESS,
+        help="loopback URL whose port is probed for a live forward "
+        f"(default: {DEFAULT_MAC_SERVER_URL})",
+    )
+    doctor.add_argument(
+        "--token-file",
+        type=Path,
+        default=argparse.SUPPRESS,
+        help=f"token file to inspect (default: {_default_mac_token_path()})",
+    )
+    doctor.add_argument(
+        "--health-file",
+        type=Path,
+        default=argparse.SUPPRESS,
+        help=f"health file to inspect (default: {default_health_path()})",
+    )
+
+    menubar = commands.add_parser(
+        "mac-menubar",
+        help="independent menu-bar watchdog over the Mac health file (macOS only)",
+    )
+    menubar.add_argument(
+        "--health-file",
+        type=Path,
+        default=None,
+        help=f"health file written by ghost-deck mac (default: {default_health_path()})",
+    )
+
+    install_mac = commands.add_parser(
+        "install-mac",
+        help="render one Mac LaunchAgent plist (--dry-run only; never writes)",
+    )
+    install_mac.add_argument(
+        "--component",
+        choices=("client", "menubar"),
+        required=True,
+        help="which LaunchAgent to render",
+    )
+    install_mac.add_argument(
+        "--executable",
+        type=Path,
+        default=None,
+        help="absolute path to the ghost-deck executable (default: auto-detected)",
+    )
+    install_mac.add_argument(
+        "--server-url",
+        type=_server_url,
+        default=DEFAULT_MAC_SERVER_URL,
+        help=f"loopback URL baked into the client agent (default: {DEFAULT_MAC_SERVER_URL})",
+    )
+    install_mac.add_argument(
+        "--token-file",
+        type=Path,
+        default=None,
+        help="token file path baked into the client agent — the path only, "
+        f"never the token value (default: {_default_mac_token_path()})",
+    )
+    install_mac.add_argument(
+        "--health-file",
+        type=Path,
+        default=None,
+        help=f"health file path baked into both agents (default: {default_health_path()})",
+    )
+    install_mac.add_argument(
+        "--ssh-destination",
+        type=_ssh_destination,
+        default=None,
+        help="user@hostname baked into the client agent (required for --component client)",
+    )
+    install_mac.add_argument(
+        "--ssh-local-port",
+        type=_forward_port,
+        default=None,
+        help="local forward port; must match the --server-url port "
+        "(default: the --server-url port)",
+    )
+    install_mac.add_argument(
+        "--ssh-remote-port",
+        type=_forward_port,
+        default=None,
+        help=f"the server's loopback port on the serving box (default: {DEFAULT_PORT})",
+    )
+    install_mac.add_argument(
+        "--dry-run",
+        action="store_true",
+        help="print the rendered plist and intended paths without writing anything",
     )
     return parser
 
@@ -359,6 +542,29 @@ def _cmd_install_server(args: argparse.Namespace) -> int:
 
 
 def _cmd_mac(args: argparse.Namespace) -> int:
+    # Pure argument validation first, so misuse is reported identically on
+    # every platform — before the macOS guard and before any side effect.
+    health_path: Path = args.health_file if args.health_file is not None else default_health_path()
+    if _is_under_hermes(health_path):
+        return _fail("refusing to write the health file under ~/.hermes")
+    if args.ssh_destination is None:
+        # Without a destination the manual-loopback behaviour is preserved
+        # exactly; forward ports would silently do nothing, so refuse them.
+        if args.ssh_local_port is not None or args.ssh_remote_port is not None:
+            return _fail("--ssh-local-port and --ssh-remote-port require --ssh-destination")
+        local_port: int | None = None
+        remote_port: int | None = None
+    else:
+        url_port = _url_port(args.server_url)
+        local_port = args.ssh_local_port if args.ssh_local_port is not None else url_port
+        remote_port = args.ssh_remote_port if args.ssh_remote_port is not None else DEFAULT_PORT
+        if local_port != url_port:
+            return _fail(
+                f"--ssh-local-port {local_port} does not match the --server-url "
+                f"port {url_port}; the client only ever talks to the local end "
+                "of its own forward"
+            )
+
     if sys.platform != "darwin":
         return _fail(
             "ghost-deck mac drives the Codex Micro through macOS IOKit and "
@@ -369,8 +575,10 @@ def _cmd_mac(args: argparse.Namespace) -> int:
     from .mac.app import run_mac_until_signal
     from .mac.bankstate import BankStore, default_bank_state_path
     from .mac.hardware import MacDependencyError, load_freemicro_seam
+    from .mac.health import HealthPublisher, HealthWriter, TunnelHealth
+    from .mac.tunnel import SshTunnel, TunnelState
 
-    token_path: Path = args.token_file if args.token_file is not None else default_token_path()
+    token_path: Path = args.token_file if args.token_file is not None else _default_mac_token_path()
     logging.basicConfig(
         stream=sys.stderr,
         level=logging.INFO,
@@ -384,6 +592,25 @@ def _cmd_mac(args: argparse.Namespace) -> int:
         seam = load_freemicro_seam()
     except MacDependencyError as exc:
         return _fail(str(exc))
+
+    publisher = HealthPublisher(
+        HealthWriter(health_path),
+        tunnel=TunnelHealth.DISABLED if args.ssh_destination is None else TunnelHealth.STARTING,
+    )
+    tunnel: SshTunnel | None = None
+    if args.ssh_destination is not None:
+        assert local_port is not None and remote_port is not None
+
+        def _tunnel_state(state: TunnelState) -> None:
+            assert tunnel is not None
+            publisher.set_tunnel(state, error=tunnel.last_error)
+
+        tunnel = SshTunnel(
+            destination=args.ssh_destination,
+            local_port=local_port,
+            remote_port=remote_port,
+            on_state=_tunnel_state,
+        )
     return asyncio.run(
         run_mac_until_signal(
             server_url=args.server_url,
@@ -391,8 +618,126 @@ def _cmd_mac(args: argparse.Namespace) -> int:
             seam=seam,
             bank_store=BankStore(default_bank_state_path()),
             stale_after=args.stale_after,
+            health=publisher,
+            tunnel=tunnel,
         )
     )
+
+
+def _cmd_mac_doctor(args: argparse.Namespace) -> int:
+    from .mac.doctor import format_report, run_doctor
+
+    token_path: Path = args.token_file if args.token_file is not None else _default_mac_token_path()
+    health_path: Path = args.health_file if args.health_file is not None else default_health_path()
+    checks = run_doctor(
+        token_file=token_path,
+        health_file=health_path,
+        local_port=_url_port(args.server_url),
+    )
+    print(format_report(checks))
+    return 0 if all(check.ok for check in checks) else 1
+
+
+def _cmd_mac_menubar(args: argparse.Namespace) -> int:
+    if sys.platform != "darwin":
+        return _fail(
+            "ghost-deck mac-menubar draws a macOS status item and cannot run "
+            f"on {sys.platform}; run it on the Mac"
+        )
+    # rumps (and through it Cocoa) is imported lazily inside load_rumps_ui,
+    # after the platform guard and before any other side effect.
+    from .mac.menubar import MenuBarDependencyError, load_rumps_ui, run_menubar
+
+    health_path: Path = args.health_file if args.health_file is not None else default_health_path()
+    logging.basicConfig(
+        stream=sys.stderr,
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
+    try:
+        ui = load_rumps_ui()
+    except MenuBarDependencyError as exc:
+        return _fail(str(exc))
+    return run_menubar(ui, health_path)
+
+
+def _cmd_install_mac(args: argparse.Namespace) -> int:
+    if not args.dry_run:
+        return _fail(
+            "install-mac never mutates the machine in this build; rerun with "
+            "--dry-run and install the printed plist manually (see README)"
+        )
+    executable: Path | None = args.executable if args.executable is not None else None
+    if executable is None:
+        executable = _find_executable()
+    if executable is None:
+        return _fail("cannot locate the ghost-deck executable; pass --executable /abs/path")
+    token_path: Path = args.token_file if args.token_file is not None else _default_mac_token_path()
+    health_path: Path = args.health_file if args.health_file is not None else default_health_path()
+    log_dir = default_log_dir()
+
+    if args.component == "client":
+        if args.ssh_destination is None:
+            return _fail(
+                "the client LaunchAgent always reaches the server through the "
+                "supervised SSH forward; pass --ssh-destination USER@HOST"
+            )
+        url_port = _url_port(args.server_url)
+        local_port = args.ssh_local_port if args.ssh_local_port is not None else url_port
+        remote_port = args.ssh_remote_port if args.ssh_remote_port is not None else DEFAULT_PORT
+        if local_port != url_port:
+            return _fail(
+                f"--ssh-local-port {local_port} does not match the --server-url "
+                f"port {url_port}; the client only ever talks to the local end "
+                "of its own forward"
+            )
+        label = CLIENT_LABEL
+        try:
+            plist = render_client_plist(
+                executable=executable.resolve(),
+                server_url=args.server_url,
+                token_file=token_path.resolve(),
+                health_file=health_path.resolve(),
+                ssh_destination=args.ssh_destination,
+                ssh_local_port=local_port,
+                ssh_remote_port=remote_port,
+                log_dir=log_dir,
+            )
+        except ValueError as exc:
+            return _fail(str(exc))
+    else:
+        if (
+            args.ssh_destination is not None
+            or args.ssh_local_port is not None
+            or args.ssh_remote_port is not None
+        ):
+            return _fail("--ssh-destination and forward ports apply only to --component client")
+        label = MENUBAR_LABEL
+        try:
+            plist = render_menubar_plist(
+                executable=executable.resolve(),
+                health_file=health_path.resolve(),
+                log_dir=log_dir,
+            )
+        except ValueError as exc:
+            return _fail(str(exc))
+
+    target = default_agent_path(label)
+    print("# dry run: nothing was written", file=sys.stderr)
+    print(f"# intended plist path: {target}", file=sys.stderr)
+    print("# install manually:", file=sys.stderr)
+    print(
+        f"#   mkdir -p {shlex.quote(str(target.parent))} {shlex.quote(str(log_dir))}",
+        file=sys.stderr,
+    )
+    print(
+        f"#   ghost-deck install-mac --dry-run --component {args.component} ... "
+        f"> {shlex.quote(str(target))}",
+        file=sys.stderr,
+    )
+    print(f"#   launchctl bootstrap gui/$UID {shlex.quote(str(target))}", file=sys.stderr)
+    sys.stdout.write(plist)
+    return 0
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -402,7 +747,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "serve":
         return _cmd_serve(args)
     if args.command == "mac":
+        if args.mac_command == "doctor":
+            return _cmd_mac_doctor(args)
         return _cmd_mac(args)
+    if args.command == "mac-menubar":
+        return _cmd_mac_menubar(args)
+    if args.command == "install-mac":
+        return _cmd_install_mac(args)
     assert args.command == "install-server"
     return _cmd_install_server(args)
 

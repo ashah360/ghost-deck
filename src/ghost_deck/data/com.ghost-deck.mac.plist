@@ -1,0 +1,51 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+  Ghost Deck Mac client LaunchAgent template, rendered by the install-mac
+  dry run (component: client). Every placeholder is substituted with an
+  explicit, XML-escaped value so the agent never depends on PATH, a shell,
+  or an environment file. The plist carries the token file *path* only,
+  never a token value, and no Cursor credential of any kind.
+
+  KeepAlive/SuccessfulExit=false restarts the client only after a nonzero
+  or unexpected exit; a deliberate clean stop stays stopped until the next
+  login. There is intentionally no ordering relation to the menu-bar agent
+  or to anything else: the client's own feed reconnect loop handles the
+  tunnel and server coming up in any order.
+-->
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>com.ghost-deck.mac</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>${executable}</string>
+		<string>mac</string>
+		<string>--server-url</string>
+		<string>${server_url}</string>
+		<string>--token-file</string>
+		<string>${token_file}</string>
+		<string>--health-file</string>
+		<string>${health_file}</string>
+		<string>--ssh-destination</string>
+		<string>${ssh_destination}</string>
+		<string>--ssh-local-port</string>
+		<string>${ssh_local_port}</string>
+		<string>--ssh-remote-port</string>
+		<string>${ssh_remote_port}</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
+	<key>ThrottleInterval</key>
+	<integer>10</integer>
+	<key>StandardOutPath</key>
+	<string>${stdout_path}</string>
+	<key>StandardErrorPath</key>
+	<string>${stderr_path}</string>
+</dict>
+</plist>

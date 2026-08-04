@@ -17,8 +17,9 @@ Implemented so far:
 - **Phase 1 — server core.** Registry projection, sticky slots, private SQLite state, atomic snapshots, ack/retention, `ghost-deck snapshot` smoke CLI.
 - **Phase 2 — server service.** `ghost-deck serve`: a long-lived sidecar that owns the store, polls the registry at a restrained cadence, and serves the authenticated snapshot API (`/v1/snapshot`, `/v1/stream` SSE, `/v1/sessions/{uid}/ack`, `/v1/health`) on `127.0.0.1` only. Systemd user-unit template plus `install-server --dry-run` rendering.
 - **Phase 3 — Mac client core.** `ghost-deck mac`: an authenticated SSE feed, a pure bank/board renderer, a narrow FreeMicro 0.5.0 hardware adapter (fail-closed to per-Agent-Key `v.oai.thstatus` writes only), Cursor deep-link navigation, and bounded idempotent acks. Verified end to end against an in-process server with fake hardware; **physical end-to-end on the pad has not been run yet and remains required** before this phase is called done.
+- **Phase 4 — Mac operations.** A supervised OpenSSH local forward inside the client (`--ssh-destination`), a durable health file, an independent `ghost-deck mac-menubar` watchdog that turns visibly unhealthy when the controller dies, render-only launchd LaunchAgents (`install-mac --dry-run`), and a read-only `mac doctor`. Verified through a non-hardware operations harness (fake ssh child, real TCP relay, real SSE feed, real health file, pure menu model); **the physical install on the Mac has not been run yet**.
 
-Not implemented yet — coming next: the operational install slice (supervised SSH local forward, launchd, menu bar) and Cursor-API outage reconciliation (cross-checking registry state against the Cursor API when the gateway is down).
+Not implemented yet — coming next: the simulator/video slice and Cursor-API outage reconciliation (cross-checking registry state against the Cursor API when the gateway is down).
 
 ## Architecture boundary
 
@@ -70,13 +71,15 @@ The Mac client is macOS-only (`ghost-deck mac` refuses any other platform before
 pip install 'ghost-deck[mac]'          # or: uv sync --extra mac on a checkout
 ```
 
-There is no install/tunnel automation yet — that is the next slice. For a manual development run, forward the server's loopback port yourself, copy the server's token file to the Mac, and start the client:
+For a manual development run, forward the server's loopback port yourself, copy the server's token file to the Mac, and start the client (the production install below supervises the forward for you):
 
 ```bash
 ssh -N -L 8642:127.0.0.1:8642 <serving-host> &   # manual stand-in for the supervised forward
 ghost-deck mac --server-url http://127.0.0.1:8642 \
-  --token-file ~/.config/ghost-deck/token
+  --token-file "$HOME/Library/Application Support/Ghost Deck/server-token"
 ```
+
+`--token-file` defaults to `~/Library/Application Support/Ghost Deck/server-token` — the same Mac-native location the production runbook, `install-mac`, and `mac doctor` use — so the flag is only needed for a non-default location.
 
 Requirements on the Mac: the terminal needs **Input Monitoring** for the non-seizing IOKit open, and Work Louder Input can (and should) stay open — this client owns only the six Agent Keys and the top-left dial.
 
@@ -98,6 +101,75 @@ What the six Agent Keys mean (colours are the verified Codex Micro factory value
 Pressing an occupied key opens that slot's exact session in the native Cursor Agents window via the verified `cursor://anysphere.cursor-deeplink/background-agent?bcId=...` deep link (never a browser), and acknowledges the session if it was terminal and unread. The dial pages through banks of six global slots (turn = step with wraparound, press = back to `Agents 1-6`); slot positions within a bank never shift. On exit the client restores all six Agent Keys to solid white and says so honestly if the pad was unreachable.
 
 The client core is covered by a non-hardware end-to-end harness (real server → SSE → renderer → fake pad), but the **physical** end-to-end on a real Codex Micro is still required and has not been claimed.
+
+## macOS operations (production install)
+
+The production shape adds three pieces to the client, all verified end to end without hardware — the physical install on the Mac has not been claimed yet:
+
+- **Supervised SSH forward.** With `--ssh-destination USER@HOST`, `ghost-deck mac` spawns macOS's built-in `/usr/bin/ssh` from an argument list (never a shell) with `-NT`, `BatchMode=yes`, `ExitOnForwardFailure=yes`, keepalives (15 s × 3), and a loopback-bound local forward `127.0.0.1:<local>:127.0.0.1:<remote>`; it respawns the child with bounded exponential backoff and terminates/reaps it on shutdown, so no orphan tunnel survives the client. Readiness is a successful TCP connect to the local forwarded port — never "the ssh process exists" — and the feed simply stays amber until then. The destination is validated to a narrow `user@hostname` shape (no URIs, ports, whitespace, or option-like syntax). Without `--ssh-destination`, the manual-forward development flow above is preserved exactly. The Mac never holds a Cursor API key; the only secret on it is the narrow Ghost Deck bearer token.
+- **Durable health file.** The client atomically writes `~/Library/Application Support/Ghost Deck/health.json` (file `0600` in a `0700` directory; `--health-file` to relocate) at least once per second and immediately on transitions: client/feed/pad/tunnel state, current bank, last snapshot revision, and the last non-secret error. No token, prompt, path, handle, SSH destination, or session id ever appears in it.
+- **Independent menu-bar watchdog.** LEDs freeze when the controller dies, so liveness is judged by a *separate* process: `ghost-deck mac-menubar` (a [rumps](https://github.com/jaredks/rumps) status item, BSD-3-Clause, installed with the `mac` extra) polls the health file once per second. The title never relies on colour alone: `GD ✓` healthy, `GD !` degraded (feed, pad, or tunnel down), `GD ×` dead (missing/malformed health file, a stopped/failed controller, or a heartbeat outside the 8-second freshness window in either direction — never optimistic). The menu shows read-only detail rows; the only action is *Quit Menu Bar*, and a clean quit stays quit until the next login or bootstrap.
+
+### Install runbook
+
+1. Install with the Mac extra:
+
+```bash
+pipx install 'ghost-deck[mac]'        # or pip install 'ghost-deck[mac]' in a dedicated venv
+```
+
+2. Trust the host key and prove key auth, once, interactively. The LaunchAgent runs ssh in `BatchMode` and must never prompt — if this command asks for a password, set up key authentication first:
+
+```bash
+ssh USER@HOST true
+```
+
+3. Copy **only the server's token file** to the Mac and make it private (placeholder paths — never put a token value in a command line). The support directory is created `0700` up front — the client never loosens a pre-existing directory's permissions, so it must be born private:
+
+```bash
+install -d -m 700 "$HOME/Library/Application Support/Ghost Deck"
+scp 'USER@HOST:~/.config/ghost-deck/token' "$HOME/Library/Application Support/Ghost Deck/server-token"
+chmod 600 "$HOME/Library/Application Support/Ghost Deck/server-token"
+```
+
+4. Run the client once in the foreground for physical validation (grant Input Monitoring when prompted; the Agent Keys should render the live board). The token is read from the path above by default:
+
+```bash
+ghost-deck mac --ssh-destination USER@HOST
+```
+
+5. Render the two LaunchAgents (render-only — `install-mac` never writes) and bootstrap them. Both restart only after a crash or nonzero exit — the watchdog outlives the client by being an independent process, and its *Quit Menu Bar* action honestly stays quit until the next login or bootstrap. There is deliberately no launchd ordering between them — the feed's reconnect loop handles the tunnel and server coming up in any order:
+
+```bash
+mkdir -p ~/Library/LaunchAgents "$HOME/Library/Logs/Ghost Deck"
+ghost-deck install-mac --dry-run --component client --ssh-destination USER@HOST \
+  > ~/Library/LaunchAgents/com.ghost-deck.mac.plist
+ghost-deck install-mac --dry-run --component menubar \
+  > ~/Library/LaunchAgents/com.ghost-deck.menubar.plist
+launchctl bootstrap gui/$UID ~/Library/LaunchAgents/com.ghost-deck.mac.plist
+launchctl bootstrap gui/$UID ~/Library/LaunchAgents/com.ghost-deck.menubar.plist
+```
+
+The plists carry the token file *path* only — never a token value or any Cursor credential — and log to `~/Library/Logs/Ghost Deck/`.
+
+### Check the install
+
+`ghost-deck mac doctor` is a narrow read-only check: platform, executable on PATH, token file presence and permissions, the ssh binary, the controller's health document (judged by the watchdog's own rules — OK only for a running controller with a fresh heartbeat, so a dead controller fails the doctor; a degraded feed/pad/tunnel is reported in the detail but keeps the check OK), a TCP connect to the local forwarded port, and the FreeMicro import. It reports and exits — it never creates, repairs, or clicks anything:
+
+```bash
+ghost-deck mac doctor
+```
+
+### Uninstall / disable
+
+```bash
+launchctl bootout gui/$UID/com.ghost-deck.mac       # stop + disable the client
+launchctl bootout gui/$UID/com.ghost-deck.menubar   # stop + disable the watchdog
+rm ~/Library/LaunchAgents/com.ghost-deck.mac.plist \
+   ~/Library/LaunchAgents/com.ghost-deck.menubar.plist
+```
+
+`launchctl bootout` both stops the process and unloads the agent until it is bootstrapped again; re-enable by re-running the `bootstrap` commands above. To remove all Ghost Deck state from the Mac afterwards, delete `~/Library/Application Support/Ghost Deck/` and `~/Library/Logs/Ghost Deck/`.
 
 ## Systemd (user unit)
 
