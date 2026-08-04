@@ -72,7 +72,6 @@ class SessionRow(BaseModel):
     handle: str
     cursor_session_id: str | None
     latest_run_id: str
-    task: str | None
     repo: str | None
     repo_url: str | None
     runtime: str | None

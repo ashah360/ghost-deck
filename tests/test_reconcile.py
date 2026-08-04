@@ -44,13 +44,13 @@ def test_metadata_update_preserves_uid_and_slot(store: DeckStore) -> None:
     original = store.active_by_handle("meta")
     assert original is not None
 
-    updated = make_record("meta", DeckStatus.RUNNING, task="new task text", updated_at=T0 + 5)
+    updated = make_record("meta", DeckStatus.RUNNING, runtime="cloud", updated_at=T0 + 5)
     result = reconcile(store, ok_read(updated), now=T0 + 10)
 
     row = store.active_by_handle("meta")
     assert row is not None
     assert (row.uid, row.slot) == (original.uid, original.slot)
-    assert row.task == "new task text"
+    assert row.runtime == "cloud"
     assert result.changed is True
 
 

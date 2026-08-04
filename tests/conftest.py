@@ -42,7 +42,6 @@ def make_record(
     repo_url: str | None = "https://github.com/example/demo-repo",
     runtime: str | None = "local",
     agents_ui_url: str | None = None,
-    task: str | None = "EXAMPLE-PROMPT-PREFIX: demo task",
 ) -> RegistryRecord:
     return RegistryRecord(
         handle=handle,
@@ -55,7 +54,6 @@ def make_record(
         repo_url=repo_url,
         runtime=runtime,
         agents_ui_url=agents_ui_url,
-        task=task,
     )
 
 
@@ -76,7 +74,6 @@ def make_row(
         handle=handle,
         cursor_session_id="bc-00000000-0000-4000-8000-000000000001",
         latest_run_id="run-00000000-0000-4000-8000-0000000000a1",
-        task=None,
         repo=None,
         repo_url=None,
         runtime="local",

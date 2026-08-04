@@ -5,9 +5,10 @@ is a JSON object mapping ``handle -> entry``. Entries carry ``status`` (one of
 ``created``/``running``/``completed``/``failed``/``cancelled``/``timeout``),
 ``updated_at`` (epoch seconds, float), and — once a run has actually been
 dispatched — ``cursor_session_id`` (``bc-...``) and ``latest_run_id``
-(``run-...``). ``task`` is the first 200 characters of the dispatch prompt and
-``repo`` is a full local path for local-runtime sessions, so neither may leak
-into snapshots (see :mod:`ghost_deck.snapshot`).
+(``run-...``). The source ``task`` field holds clipped dispatch-prompt text,
+so it is never ingested at all; ``repo`` is a full local path for
+local-runtime sessions and may never leak into snapshots (see
+:mod:`ghost_deck.snapshot`).
 
 This module never writes. It extracts only the narrow approved fields and
 reports one of three health outcomes; a missing or malformed file yields no
@@ -55,7 +56,6 @@ class RegistryRecord(BaseModel):
     repo_url: str | None
     runtime: str | None
     agents_ui_url: str | None
-    task: str | None
 
 
 class RegistryReadResult(BaseModel):
@@ -141,7 +141,6 @@ def load_registry(path: Path) -> RegistryReadResult:
                 repo_url=_opt_str(entry, "repo_url"),
                 runtime=_opt_str(entry, "runtime"),
                 agents_ui_url=_opt_str(entry, "agents_ui_url"),
-                task=_opt_str(entry, "task"),
             )
         )
 

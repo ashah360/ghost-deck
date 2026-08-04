@@ -68,7 +68,7 @@ def test_snapshot_contains_no_prompts_paths_or_raw_payloads(store: DeckStore) ->
 
     payload = build_snapshot(store, now=T0 + 1).model_dump_json()
 
-    # The stored task is the dispatch prompt prefix; it must never leave the DB.
+    # The source task field is clipped prompt text; it is never even ingested.
     assert "EXAMPLE-PROMPT-PREFIX" not in payload
     assert '"task"' not in payload
     # Local repo paths are reduced to a bare display name.

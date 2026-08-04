@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 from conftest import make_record, make_row, ok_read
 
-from ghost_deck.domain import DeckStatus
+from ghost_deck.domain import DeckStatus, SessionRow
 from ghost_deck.reconcile import reconcile
 from ghost_deck.store import DeckStore, default_state_path
 
@@ -65,6 +65,12 @@ def test_migrations_are_idempotent_on_reopen(tmp_path: Path) -> None:
     with DeckStore.open(db_path) as store:
         version = store._conn.execute("PRAGMA user_version").fetchone()[0]
         assert version == 1
+
+
+def test_task_is_absent_from_schema_and_domain(store: DeckStore) -> None:
+    columns = {row["name"] for row in store._conn.execute("PRAGMA table_info(sessions)").fetchall()}
+    assert "task" not in columns
+    assert "task" not in SessionRow.model_fields
 
 
 def test_default_state_path_is_outside_hermes() -> None:

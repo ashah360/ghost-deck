@@ -8,7 +8,7 @@ from pathlib import Path
 from conftest import REGISTRY_FIXTURE
 
 from ghost_deck.domain import DeckStatus, RegistryHealth
-from ghost_deck.registry import load_registry
+from ghost_deck.registry import RegistryRecord, load_registry
 
 
 def test_only_dispatch_visible_records_surface() -> None:
@@ -57,7 +57,6 @@ def test_narrow_fields_extracted_exactly() -> None:
     assert running.repo_url == "https://github.com/example/demo-repo"
     assert running.runtime == "local"
     assert running.agents_ui_url is None
-    assert running.task is not None and running.task.startswith("EXAMPLE-PROMPT-PREFIX")
 
     completed = by_handle["Ship demo feature"]
     assert completed.status is DeckStatus.COMPLETED
@@ -65,6 +64,17 @@ def test_narrow_fields_extracted_exactly() -> None:
     # Unknown optional fields are tolerated but never carried along.
     assert "session_key" not in completed.model_dump()
     assert "subscribers" not in completed.model_dump()
+
+
+def test_clipped_prompt_task_is_ignored_at_the_boundary() -> None:
+    # Every dispatch-visible fixture entry carries a source ``task`` field
+    # (clipped dispatch-prompt text); none of it may survive parsing.
+    read = load_registry(REGISTRY_FIXTURE)
+
+    assert "task" not in RegistryRecord.model_fields
+    dumped = json.dumps([record.model_dump() for record in read.records])
+    assert "task" not in dumped
+    assert "EXAMPLE-PROMPT-PREFIX" not in dumped
 
 
 def test_created_with_run_normalizes_to_idle(tmp_path: Path) -> None:

@@ -6,11 +6,12 @@ registry health, and active slots sorted by global slot. Duplicate or
 reordered snapshot deliveries are harmless by design.
 
 Sanitization is structural, not best-effort: slot views are built from typed
-fields only (never raw plugin payloads) and deliberately exclude ``task``
-(the source stores the dispatch prompt's first 200 characters there) and the
-raw ``repo`` field (a full local path for local-runtime sessions). Only
-http(s) URLs pass through; repositories are reduced to a display name. No
-prompts, code, diffs, full local paths, or credentials can appear.
+fields only (never raw plugin payloads), the source ``task`` field (clipped
+dispatch-prompt text) is never even ingested (see :mod:`ghost_deck.registry`),
+and the raw ``repo`` field (a full local path for local-runtime sessions)
+never leaves the store. Only http(s) URLs pass through; repositories are
+reduced to a display name. No prompts, code, diffs, full local paths, or
+credentials can appear.
 
 All timestamps in the snapshot are Unix epoch seconds.
 """

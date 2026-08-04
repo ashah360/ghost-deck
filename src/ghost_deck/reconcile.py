@@ -62,7 +62,6 @@ def next_row(row: SessionRow, record: RegistryRecord, now: float) -> SessionRow:
     updates: dict[str, object] = {
         "cursor_session_id": record.cursor_session_id,
         "latest_run_id": record.latest_run_id,
-        "task": record.task,
         "repo": record.repo,
         "repo_url": record.repo_url,
         "runtime": record.runtime,
@@ -90,7 +89,6 @@ def fresh_row(record: RegistryRecord, slot: int, now: float) -> SessionRow:
         handle=record.handle,
         cursor_session_id=record.cursor_session_id,
         latest_run_id=record.latest_run_id,
-        task=record.task,
         repo=record.repo,
         repo_url=record.repo_url,
         runtime=record.runtime,
