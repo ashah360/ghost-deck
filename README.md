@@ -69,7 +69,7 @@ uv run ghost-deck snapshot --state "$(mktemp -d)/deck.sqlite3"
 The Mac client is macOS-only (`ghost-deck mac` refuses any other platform before touching the network or the pad) and needs the `mac` extra, which pins the physically verified FreeMicro 0.5.0 transport. Ghost Deck is not published on PyPI; install from source:
 
 ```bash
-uv tool install "ghost-deck[mac] @ git+https://github.com/ashah360/ghost-deck.git@v0.5.1"
+uv tool install "ghost-deck[mac] @ git+https://github.com/ashah360/ghost-deck.git@v0.5.2"
 # or from a checkout: uv tool install '.[mac]'   (development: uv sync --extra mac)
 ```
 
@@ -117,7 +117,7 @@ The production shape adds three pieces to the client, all verified end to end wi
 1. Install with the Mac extra — the same source install as above (Ghost Deck is not on PyPI):
 
 ```bash
-uv tool install "ghost-deck[mac] @ git+https://github.com/ashah360/ghost-deck.git@v0.5.1"
+uv tool install "ghost-deck[mac] @ git+https://github.com/ashah360/ghost-deck.git@v0.5.2"
 ```
 
 2. Trust the host key and prove key auth, once, interactively. The LaunchAgent runs ssh in `BatchMode` and must never prompt — if this command asks for a password, set up key authentication first:
