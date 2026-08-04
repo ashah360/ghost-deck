@@ -21,6 +21,7 @@ from ghost_deck.mac.board import (
     FULL_BRIGHTNESS,
     KEYS_PER_BANK,
     LINK_DOWN_FRAME,
+    RUNNING_BREATH_SPEED,
     LedEffect,
     LedFrame,
     bank_count,
@@ -71,11 +72,21 @@ def solid(color: int, brightness: float) -> LedFrame:
     return LedFrame(color=color, effect=LedEffect.SOLID, brightness=brightness, speed=0.0)
 
 
+#: A dispatched/running session pulses: blue shallow-breath at the vendor's
+#: selected-thread cadence, full target brightness.
+RUNNING_FRAME = LedFrame(
+    color=COLOR_RUNNING,
+    effect=LedEffect.SHALLOW_BREATH,
+    brightness=FULL_BRIGHTNESS,
+    speed=RUNNING_BREATH_SPEED,
+)
+
+
 EXPECTED_FRAMES: list[tuple[DeckStatus, bool, LedFrame]] = [
     (DeckStatus.IDLE, False, solid(COLOR_WHITE, FULL_BRIGHTNESS)),
     (DeckStatus.IDLE, True, solid(COLOR_WHITE, FULL_BRIGHTNESS)),
-    (DeckStatus.RUNNING, False, solid(COLOR_RUNNING, FULL_BRIGHTNESS)),
-    (DeckStatus.RUNNING, True, solid(COLOR_RUNNING, FULL_BRIGHTNESS)),
+    (DeckStatus.RUNNING, False, RUNNING_FRAME),
+    (DeckStatus.RUNNING, True, RUNNING_FRAME),
     (DeckStatus.COMPLETED, True, solid(COLOR_COMPLETED, FULL_BRIGHTNESS)),
     (DeckStatus.COMPLETED, False, solid(COLOR_COMPLETED, ACKED_BRIGHTNESS)),
     (DeckStatus.FAILED, True, solid(COLOR_FAILURE, FULL_BRIGHTNESS)),
@@ -112,6 +123,16 @@ def test_link_down_frame_is_breathing_amber() -> None:
     assert LINK_DOWN_FRAME.speed == BREATH_SPEED
 
 
+def test_running_frame_pulses_blue_at_the_vendor_selected_thread_cadence() -> None:
+    frame = slot_frame(make_view(1, DeckStatus.RUNNING))
+    assert frame == RUNNING_FRAME
+    assert frame.effect is LedEffect.SHALLOW_BREATH
+    assert frame.brightness == FULL_BRIGHTNESS
+    assert frame.speed == RUNNING_BREATH_SPEED == 0.4
+    # Visibly more active than the calm empty/link-down cadence.
+    assert RUNNING_BREATH_SPEED > BREATH_SPEED
+
+
 def test_factory_white_frame_matches_the_vendor_idle_look() -> None:
     assert solid(COLOR_WHITE, FULL_BRIGHTNESS) == FACTORY_WHITE_FRAME
 
@@ -138,7 +159,7 @@ def test_slots_render_at_their_sticky_positions_without_shifting() -> None:
     # Only slot 4 is active: key index 3 lights, everything else stays empty.
     snapshot = make_snapshot(make_view(4, DeckStatus.RUNNING))
     frames = render_board(snapshot, 0, True)
-    assert frames[3] == solid(COLOR_RUNNING, FULL_BRIGHTNESS)
+    assert frames[3] == RUNNING_FRAME
     assert [frames[index] for index in (0, 1, 2, 4, 5)] == [EMPTY_FRAME] * 5
 
 
@@ -157,7 +178,7 @@ def test_second_bank_maps_slots_seven_through_twelve() -> None:
         make_view(12, DeckStatus.COMPLETED, unread=True),
     )
     frames = render_board(snapshot, 1, True)
-    assert frames[0] == solid(COLOR_RUNNING, FULL_BRIGHTNESS)
+    assert frames[0] == RUNNING_FRAME
     assert frames[5] == solid(COLOR_COMPLETED, FULL_BRIGHTNESS)
     assert [frames[index] for index in (1, 2, 3, 4)] == [EMPTY_FRAME] * 4
     # The same snapshot on bank 0 shows nothing: no cross-bank bleed.
