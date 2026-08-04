@@ -177,7 +177,7 @@ def rig() -> Iterator[PadRig]:
     instance.pad.stop(timeout=5.0)
 
 
-def wait_for(predicate: Callable[[], bool], timeout: float = 5.0) -> None:
+def wait_for(predicate: Callable[[], object], timeout: float = 5.0) -> None:
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
         if predicate():
@@ -187,10 +187,13 @@ def wait_for(predicate: Callable[[], bool], timeout: float = 5.0) -> None:
 
 
 def expected_message(frames: tuple[LedFrame, ...]) -> dict[str, Any]:
-    return fm_lighting.thstatus_message(
-        fm_lighting.thread_entry(index, frame.color, frame.effect.value, frame.brightness, frame.speed)
+    message: dict[str, Any] = fm_lighting.thstatus_message(
+        fm_lighting.thread_entry(
+            index, frame.color, frame.effect.value, frame.brightness, frame.speed
+        )
         for index, frame in enumerate(frames)
     )
+    return message
 
 
 RUNNING_BOARD = render_board(make_snapshot(make_view(1, DeckStatus.RUNNING)), 0, True)
@@ -392,7 +395,9 @@ def test_seam_crash_reports_exit_without_touching_the_pad() -> None:
     seam = CrashingSeam()
     pad = CodexMicroPad(seam)
     exits: list[bool] = []
-    pad.start(on_event=lambda event: None, on_link=lambda up: None, on_exit=lambda: exits.append(True))
+    pad.start(
+        on_event=lambda event: None, on_link=lambda up: None, on_exit=lambda: exits.append(True)
+    )
 
     wait_for(lambda: exits == [True])
     assert pad.stop(timeout=5.0) is True

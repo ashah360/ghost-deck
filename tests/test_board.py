@@ -48,7 +48,9 @@ def make_view(slot: int, status: DeckStatus, *, unread: bool = False) -> SlotVie
         latest_run_id="run-00000000-0000-4000-8000-0000000000a1",
         agents_ui_url=None,
         source_updated_at=1_785_000_000.0,
-        terminal_at=1_785_000_000.0 if status not in (DeckStatus.IDLE, DeckStatus.RUNNING) else None,
+        terminal_at=(
+            1_785_000_000.0 if status not in (DeckStatus.IDLE, DeckStatus.RUNNING) else None
+        ),
     )
 
 
@@ -111,7 +113,7 @@ def test_link_down_frame_is_breathing_amber() -> None:
 
 
 def test_factory_white_frame_matches_the_vendor_idle_look() -> None:
-    assert FACTORY_WHITE_FRAME == solid(COLOR_WHITE, FULL_BRIGHTNESS)
+    assert solid(COLOR_WHITE, FULL_BRIGHTNESS) == FACTORY_WHITE_FRAME
 
 
 # -- board rendering --------------------------------------------------------------

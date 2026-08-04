@@ -204,9 +204,7 @@ async def test_ack_gives_up_after_bounded_attempts(
 
 
 @pytest.mark.parametrize("status", [404, 409, 401])
-async def test_ack_never_retries_a_definitive_answer(
-    start_ack_server: Start, status: int
-) -> None:
+async def test_ack_never_retries_a_definitive_answer(start_ack_server: Start, status: int) -> None:
     server = AckServer()
     server.responses = [status]
     base = await start_ack_server(server)
