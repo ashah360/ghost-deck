@@ -1,6 +1,7 @@
 """Ghost Deck package."""
 
 from .allocator import lowest_empty_slot
+from .auth import default_token_path, ensure_token, token_matches
 from .domain import (
     PROTOCOL_VERSION,
     DeckStatus,
@@ -22,6 +23,7 @@ from .registry import (
     default_registry_path,
     load_registry,
 )
+from .service import DeckService
 from .snapshot import SlotView, Snapshot, SnapshotHealth, build_snapshot
 from .store import DeckStore, default_state_path
 
@@ -30,6 +32,7 @@ __all__ = [
     "PROTOCOL_VERSION",
     "UNACKED_RELEASE_SECONDS",
     "AckResult",
+    "DeckService",
     "DeckStatus",
     "DeckStore",
     "ReconcileResult",
@@ -44,9 +47,12 @@ __all__ = [
     "build_snapshot",
     "default_registry_path",
     "default_state_path",
+    "default_token_path",
+    "ensure_token",
     "is_terminal",
     "load_registry",
     "lowest_empty_slot",
     "reconcile",
     "sweep",
+    "token_matches",
 ]

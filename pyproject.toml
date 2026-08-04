@@ -4,13 +4,14 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ghost-deck"
-version = "0.1.0"
+version = "0.2.0"
 description = "Physical dashboard for Ghost-dispatched Cursor sessions on Codex Micro"
 readme = "README.md"
 requires-python = ">=3.11"
 license = { file = "LICENSE" }
 authors = [{ name = "Arman" }]
 dependencies = [
+  "aiohttp>=3.12,<4",
   "pydantic>=2.12,<3",
 ]
 
@@ -21,6 +22,7 @@ ghost-deck = "ghost_deck.cli:main"
 dev = [
   "mypy>=1.18",
   "pytest>=8.4",
+  "pytest-asyncio>=1.4",
   "pytest-cov>=7",
   "ruff>=0.13",
 ]
@@ -31,6 +33,8 @@ packages = ["src/ghost_deck"]
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 addopts = "-q"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
 
 [tool.ruff]
 line-length = 100
