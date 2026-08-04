@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ghost-deck"
-version = "0.4.0"
+version = "0.5.0"
 description = "Physical dashboard for Ghost-dispatched Cursor sessions on Codex Micro"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -33,6 +33,9 @@ mac = [
 dev = [
   "freemicro==0.5.0",
   "mypy>=1.18",
+  # Drives a locally installed Chromium/Chrome headlessly for the demo video
+  # export and browser tests; no bundled browser download is required.
+  "playwright>=1.49",
   "pytest>=8.4",
   "pytest-asyncio>=1.4",
   "pytest-cov>=7",

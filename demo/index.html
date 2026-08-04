@@ -1,0 +1,91 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ghost Deck demo - Codex Micro simulator</title>
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="Deterministic Ghost Deck board simulator: synthetic sessions rendered through the real board renderer.">
+<link rel="stylesheet" href="demo.css">
+</head>
+<body>
+<div id="stage">
+  <main id="scene">
+    <section id="device" aria-label="Codex Micro">
+      <div class="device-top">
+        <div id="dial" class="dial" aria-hidden="true">
+          <div id="dial-face" class="dial-face"><span class="dial-mark"></span></div>
+        </div>
+        <div class="fn-row" aria-hidden="true">
+          <span class="fn-key"></span>
+          <span class="fn-key"></span>
+          <span class="fn-key"></span>
+          <span class="fn-key"></span>
+        </div>
+      </div>
+      <div id="agent-grid" class="agent-grid">
+        <button class="agent-key" type="button" data-key="0" aria-label="Agent Key 1">
+          <span class="led"></span><span class="cap"></span>
+        </button>
+        <button class="agent-key" type="button" data-key="1" aria-label="Agent Key 2">
+          <span class="led"></span><span class="cap"></span>
+        </button>
+        <button class="agent-key" type="button" data-key="2" aria-label="Agent Key 3">
+          <span class="led"></span><span class="cap"></span>
+        </button>
+        <button class="agent-key" type="button" data-key="3" aria-label="Agent Key 4">
+          <span class="led"></span><span class="cap"></span>
+        </button>
+        <button class="agent-key" type="button" data-key="4" aria-label="Agent Key 5">
+          <span class="led"></span><span class="cap"></span>
+        </button>
+        <button class="agent-key" type="button" data-key="5" aria-label="Agent Key 6">
+          <span class="led"></span><span class="cap"></span>
+        </button>
+      </div>
+      <div class="device-bottom" aria-hidden="true">
+        <span class="wide-key">MIC</span>
+        <span class="device-label">Codex Micro</span>
+        <span class="wide-key">SEND</span>
+      </div>
+    </section>
+    <aside id="rail" aria-label="Ghost Deck status">
+      <h1>Ghost Deck demo</h1>
+      <p id="caption" class="caption"></p>
+      <dl class="stats">
+        <div class="stat">
+          <dt>link</dt>
+          <dd><span id="link-dot" class="dot"></span><span id="link-text"></span></dd>
+        </div>
+        <div class="stat">
+          <dt>bank</dt>
+          <dd id="bank-text"></dd>
+        </div>
+        <div class="stat">
+          <dt>revision</dt>
+          <dd id="revision-text"></dd>
+        </div>
+      </dl>
+      <h2>key legend</h2>
+      <ul id="legend" class="legend"></ul>
+      <p id="legend-note" class="legend-note"></p>
+      <h2>event log</h2>
+      <ol id="log" class="log"></ol>
+    </aside>
+    <p id="foot-note">simulated session data - drawn by the real Ghost Deck board renderer</p>
+  </main>
+  <div id="controls" aria-label="playback controls">
+    <button id="btn-play" type="button">Play</button>
+    <button id="btn-reset" type="button">Reset</button>
+    <input id="scrubber" type="range" min="0" max="30000" step="1" value="0" aria-label="timeline position">
+    <span id="time-text" class="time"></span>
+    <span class="controls-sep" aria-hidden="true"></span>
+    <span class="controls-label">dial</span>
+    <button id="btn-dial-cc" type="button">CC</button>
+    <button id="btn-dial-press" type="button">Press</button>
+    <button id="btn-dial-cw" type="button">CW</button>
+  </div>
+</div>
+<script src="scenario.js" defer></script>
+<script src="demo.js" defer></script>
+</body>
+</html>
