@@ -15,7 +15,11 @@ Publication is revision-driven. After any mutation (reconcile, retention
 sweep, acknowledgement) the service rebuilds the complete snapshot with the
 atomic :func:`ghost_deck.snapshot.build_snapshot` and publishes it only when
 the revision actually moved. A registry touch that reconciles to no state
-change therefore never emits a snapshot.
+change therefore never emits a snapshot. Publication also *converges*: a
+durable mutation is never rolled back because rendering failed — if a
+snapshot build or publish attempt raises after a commit, the next periodic
+tick observes that the store revision is ahead of the cached snapshot and
+republishes, without requiring the source registry to change again.
 
 Waiters use re-fetch semantics instead of per-client queues: publishing swaps
 in a fresh :class:`asyncio.Event` and sets the old one, and every waiter then
@@ -107,10 +111,18 @@ class DeckService:
         event.set()
 
     def publish_if_changed(self) -> bool:
-        """Rebuild the snapshot; publish it only when the revision moved."""
-        snapshot = build_snapshot(self._store, self._clock())
-        if snapshot.revision == self._snapshot.revision:
+        """Publish a rebuilt snapshot only when the durable revision moved.
+
+        Governing invariant: whenever the store's committed revision is newer
+        than the cached snapshot — because a reconcile, ack, or sweep just
+        committed, or because an earlier publication attempt failed after its
+        mutation committed — this call rebuilds the complete atomic snapshot
+        and publishes it. When idle it costs one revision read, so every
+        periodic tick can (and does) call it to converge publication.
+        """
+        if self._store.revision() == self._snapshot.revision:
             return False
+        snapshot = build_snapshot(self._store, self._clock())
         self._snapshot = snapshot
         self._wake()
         _LOG.info(
@@ -126,36 +138,42 @@ class DeckService:
 
         Reads and reconciles only when the registry fingerprint changed since
         the previous poll; a reconcile that changes nothing publishes nothing.
+        The fingerprint advances only after a reconcile has committed, so a
+        failed reconcile is retried on the next tick even if the source is
+        untouched. Publication is then converged unconditionally: a durable
+        revision left unpublished by an earlier failure (reconcile, ack, or
+        sweep) is published now rather than waiting for the next source change.
         """
         fingerprint = _registry_fingerprint(self._registry_path)
-        if fingerprint == self._fingerprint:
-            return False
-        self._fingerprint = fingerprint
-        read = load_registry(self._registry_path)
-        result = reconcile(self._store, read, self._clock())
-        if read.health is not RegistryHealth.OK:
-            _LOG.warning(
-                "registry %s; serving last-good state revision=%d",
-                read.health.value,
-                result.revision,
-            )
-        if not result.changed:
-            return False
+        if fingerprint != self._fingerprint:
+            read = load_registry(self._registry_path)
+            result = reconcile(self._store, read, self._clock())
+            self._fingerprint = fingerprint
+            if read.health is not RegistryHealth.OK:
+                _LOG.warning(
+                    "registry %s; serving last-good state revision=%d",
+                    read.health.value,
+                    result.revision,
+                )
         return self.publish_if_changed()
 
     def sweep_once(self) -> tuple[str, ...]:
-        """One retention sweep. Publishes only when something released."""
+        """One retention sweep. Publishes only when the revision moved."""
         released = sweep(self._store, self._clock())
         if released:
             _LOG.info("retention released %d session(s)", len(released))
-            self.publish_if_changed()
+        self.publish_if_changed()
         return released
 
     def acknowledge_session(self, uid: str) -> tuple[AckResult, int]:
-        """Idempotent acknowledgement; publishes only on the first, mutating ack."""
+        """Idempotent acknowledgement; a no-op ack never creates a revision.
+
+        Publication piggybacks on :meth:`publish_if_changed`, so only the
+        first, mutating ack emits an event; repeats find the revision already
+        published and change nothing.
+        """
         result = acknowledge(self._store, uid, self._clock())
-        if result is AckResult.ACKNOWLEDGED:
-            self.publish_if_changed()
+        self.publish_if_changed()
         _LOG.info("ack uid=%s result=%s", uid, result.value)
         return result, self._snapshot.revision
 

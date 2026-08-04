@@ -77,6 +77,32 @@ def test_empty_token_file_is_rejected_actionably(tmp_path: Path) -> None:
         ensure_token(path)
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        "two words\n",  # interior whitespace
+        "line1\nline2\n",  # multiline
+        "tab\there\n",  # control character (tab)
+        "bell\x07token\n",  # control character
+        "token!with#punct\n",  # header-unsafe punctuation
+        "caf\u00e9-token\n",  # non-ASCII
+    ],
+)
+def test_non_urlsafe_operator_token_is_rejected_actionably(tmp_path: Path, content: str) -> None:
+    path = tmp_path / "token"
+    path.write_text(content, "utf-8")
+
+    with pytest.raises(TokenFileError, match="URL-safe"):
+        ensure_token(path)
+
+
+def test_generated_token_always_passes_validation(tmp_path: Path) -> None:
+    path = tmp_path / "config" / "token"
+    token = ensure_token(path)
+    # Re-reading applies the operator-token validation to the generated value.
+    assert ensure_token(path) == token
+
+
 def test_default_token_path_is_outside_hermes(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("XDG_CONFIG_HOME", raising=False)
     path = default_token_path()

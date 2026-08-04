@@ -11,9 +11,10 @@ from conftest import make_record, ok_read, source_entry, write_registry
 
 from ghost_deck.domain import DeckStatus, RegistryHealth
 from ghost_deck.lifecycle import ACKED_RELEASE_SECONDS, AckResult
-from ghost_deck.reconcile import reconcile
+from ghost_deck.reconcile import ReconcileResult, reconcile
 from ghost_deck.registry import RegistryReadResult, load_registry
 from ghost_deck.service import DeckService
+from ghost_deck.snapshot import Snapshot, build_snapshot
 from ghost_deck.store import DeckStore
 
 T0 = 1_785_000_000.0
@@ -164,6 +165,113 @@ def test_ack_is_idempotent_and_publishes_only_once(store: DeckStore, tmp_path: P
     assert repeat is AckResult.ALREADY_ACKNOWLEDGED
     assert repeat_revision == first_revision
     assert service.snapshot is published  # the no-op ack created no event
+
+
+def _fail_next_snapshot_build(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Make the next snapshot build raise once, then behave normally again."""
+    failed = False
+
+    def wrapper(store: DeckStore, now: float) -> Snapshot:
+        nonlocal failed
+        if not failed:
+            failed = True
+            raise RuntimeError("injected snapshot build failure")
+        return build_snapshot(store, now)
+
+    monkeypatch.setattr("ghost_deck.service.build_snapshot", wrapper)
+
+
+def test_failed_reconcile_is_retried_despite_unchanged_metadata(
+    store: DeckStore, registry: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = DeckService(store, registry, clock=Clock())
+    failed = False
+
+    def failing_once(target: DeckStore, read: RegistryReadResult, now: float) -> ReconcileResult:
+        nonlocal failed
+        if not failed:
+            failed = True
+            raise RuntimeError("injected reconcile failure")
+        return reconcile(target, read, now)
+
+    monkeypatch.setattr("ghost_deck.service.reconcile", failing_once)
+
+    with pytest.raises(RuntimeError, match="injected reconcile failure"):
+        service.poll_registry_once()
+    assert store.revision() == 0
+    assert service.snapshot.revision == 0
+
+    # Source metadata untouched: the fingerprint must not have advanced, so
+    # the next tick retries the read + reconcile and converges.
+    assert service.poll_registry_once() is True
+    assert service.snapshot.revision == 1
+    assert [view.handle for view in service.snapshot.slots] == ["a"]
+    assert service.poll_registry_once() is False  # converged, no duplicate
+
+
+def test_publish_failure_after_committed_reconcile_converges(
+    store: DeckStore, registry: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = DeckService(store, registry, clock=Clock())
+    _fail_next_snapshot_build(monkeypatch)
+
+    with pytest.raises(RuntimeError, match="injected snapshot build failure"):
+        service.poll_registry_once()
+    # The durable mutation committed; only rendering/publication failed, and
+    # the mutation is never rolled back for that.
+    assert store.revision() == 1
+    assert service.snapshot.revision == 0
+
+    # Metadata unchanged: the next tick republishes the committed state.
+    assert service.poll_registry_once() is True
+    assert service.snapshot.revision == 1
+    assert [view.handle for view in service.snapshot.slots] == ["a"]
+    assert service.poll_registry_once() is False
+
+
+def test_ack_publish_failure_converges_on_next_tick(
+    store: DeckStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = tmp_path / "registry.json"
+    write_registry(registry, {"done": source_entry(status="completed")})
+    service = DeckService(store, registry, clock=Clock())
+    service.poll_registry_once()
+    uid = service.snapshot.slots[0].uid
+    _fail_next_snapshot_build(monkeypatch)
+
+    with pytest.raises(RuntimeError, match="injected snapshot build failure"):
+        service.acknowledge_session(uid)
+    assert store.revision() == 2  # the ack itself committed
+    assert service.snapshot.revision == 1
+
+    assert service.poll_registry_once() is True  # metadata untouched
+    assert service.snapshot.revision == 2
+    assert service.snapshot.slots[0].unread is False
+    assert service.poll_registry_once() is False
+
+
+def test_sweep_publish_failure_converges_on_next_tick(
+    store: DeckStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry = tmp_path / "registry.json"
+    write_registry(registry, {"done": source_entry(status="completed")})
+    clock = Clock(T0)
+    service = DeckService(store, registry, clock=clock)
+    service.poll_registry_once()
+    uid = service.snapshot.slots[0].uid
+    service.acknowledge_session(uid)
+    clock.now = T0 + ACKED_RELEASE_SECONDS
+    _fail_next_snapshot_build(monkeypatch)
+
+    with pytest.raises(RuntimeError, match="injected snapshot build failure"):
+        service.sweep_once()
+    assert store.revision() == 3  # the release committed
+    assert service.snapshot.revision == 2
+
+    assert service.poll_registry_once() is True  # metadata untouched
+    assert service.snapshot.revision == 3
+    assert service.snapshot.slots == ()
+    assert service.poll_registry_once() is False
 
 
 def test_service_serves_persisted_state_before_first_poll(tmp_path: Path) -> None:

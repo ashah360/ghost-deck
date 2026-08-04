@@ -12,6 +12,8 @@ import json
 import logging
 import os
 import shutil
+import signal
+import socket
 from collections.abc import AsyncIterator
 from dataclasses import dataclass
 from pathlib import Path
@@ -21,7 +23,7 @@ import aiohttp
 import pytest
 from conftest import REGISTRY_FIXTURE, source_entry, write_registry
 
-from ghost_deck.server import DeckServer, start_server
+from ghost_deck.server import DeckServer, serve_until_signal, start_server
 from ghost_deck.service import DeckService
 from ghost_deck.store import DeckStore
 
@@ -442,6 +444,85 @@ async def test_oversized_request_body_is_rejected(start: Starter) -> None:
         ctx.url("/v1/sessions/some-uid/ack"), headers=AUTH, data=b"x" * 4096
     ) as resp:
         assert resp.status == 413
+
+
+# -- transport and startup ------------------------------------------------------
+
+
+async def test_listens_on_ipv4_loopback_only(start: Starter) -> None:
+    ctx = await start(entries={"a": source_entry()})
+
+    assert ctx.server._runner.addresses == [("127.0.0.1", ctx.server.port)]
+
+
+async def test_start_server_bind_failure_cleans_up(tmp_path: Path) -> None:
+    registry = tmp_path / "registry.json"
+    write_registry(registry, {"a": source_entry()})
+    blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    blocker.bind(("127.0.0.1", 0))
+    blocker.listen(1)
+    busy_port = blocker.getsockname()[1]
+
+    with DeckStore.open(tmp_path / "state" / "deck.sqlite3") as store:
+        try:
+            tasks_before = asyncio.all_tasks()
+            with pytest.raises(OSError):
+                await start_server(
+                    store=store,
+                    registry_path=registry,
+                    token=TOKEN,
+                    port=busy_port,
+                    poll_interval=3600.0,
+                    sweep_interval=3600.0,
+                    heartbeat=3600.0,
+                )
+            # No leaked poll/sweep loops after the failed startup.
+            assert asyncio.all_tasks() == tasks_before
+
+            # The runner was cleaned up; the same store starts fine afterwards.
+            server = await start_server(
+                store=store,
+                registry_path=registry,
+                token=TOKEN,
+                port=0,
+                poll_interval=3600.0,
+                sweep_interval=3600.0,
+                heartbeat=3600.0,
+            )
+            await server.stop()
+        finally:
+            blocker.close()
+
+
+async def test_serve_until_signal_startup_failure_restores_signal_handlers(
+    tmp_path: Path,
+) -> None:
+    registry = tmp_path / "registry.json"
+    write_registry(registry, {"a": source_entry()})
+    blocker = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    blocker.bind(("127.0.0.1", 0))
+    blocker.listen(1)
+    busy_port = blocker.getsockname()[1]
+
+    with DeckStore.open(tmp_path / "state" / "deck.sqlite3") as store:
+        try:
+            with pytest.raises(OSError):
+                await serve_until_signal(
+                    store=store,
+                    registry_path=registry,
+                    token=TOKEN,
+                    port=busy_port,
+                    poll_interval=1.0,
+                    sweep_interval=1.0,
+                    heartbeat=1.0,
+                )
+            loop = asyncio.get_running_loop()
+            # remove_signal_handler returns True only when a handler was still
+            # installed — both must already be gone after the failed startup.
+            assert loop.remove_signal_handler(signal.SIGTERM) is False
+            assert loop.remove_signal_handler(signal.SIGINT) is False
+        finally:
+            blocker.close()
 
 
 # -- shutdown -----------------------------------------------------------------

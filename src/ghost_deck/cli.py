@@ -226,6 +226,10 @@ def _cmd_serve(args: argparse.Namespace) -> int:
                 heartbeat=args.heartbeat_interval,
             )
         )
+    except OSError as exc:
+        # Typically a failed bind (port already in use); startup cleanup has
+        # already run, so report it actionably instead of a traceback.
+        return _fail(str(exc))
     finally:
         store.close()
 
@@ -255,13 +259,16 @@ def _cmd_install_server(args: argparse.Namespace) -> int:
     registry_path: Path = args.registry if args.registry is not None else default_registry_path()
     state_path: Path = args.state if args.state is not None else default_state_path()
     token_path: Path = args.token_file if args.token_file is not None else default_token_path()
-    unit = render_unit(
-        executable=executable.resolve(),
-        registry=registry_path.resolve(),
-        state=state_path.resolve(),
-        token_file=token_path.resolve(),
-        port=args.port,
-    )
+    try:
+        unit = render_unit(
+            executable=executable.resolve(),
+            registry=registry_path.resolve(),
+            state=state_path.resolve(),
+            token_file=token_path.resolve(),
+            port=args.port,
+        )
+    except ValueError as exc:
+        return _fail(str(exc))
     target = default_unit_install_path()
     print("# dry run: nothing was written", file=sys.stderr)
     print(f"# intended unit path: {target}", file=sys.stderr)

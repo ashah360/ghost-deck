@@ -20,11 +20,18 @@ credentials are indistinguishable to the client.
 from __future__ import annotations
 
 import os
+import re
 import secrets
 from pathlib import Path
 
 #: The token is derived from this many random bytes (encoded url-safe).
 TOKEN_BYTES = 32
+
+#: One header-safe, URL-safe credential (RFC 3986 unreserved characters).
+#: Generated tokens (base64url) always match; operator-supplied tokens must
+#: too, so a token can never smuggle whitespace, control characters, or
+#: header-breaking punctuation into an ``Authorization`` line.
+_TOKEN_PATTERN = re.compile(r"[A-Za-z0-9._~-]+\Z")
 
 
 class TokenFileError(RuntimeError):
@@ -74,6 +81,12 @@ def ensure_token(path: Path) -> str:
         raise TokenFileError(
             f"token file {path} is empty; delete it and restart ghost-deck to "
             "generate a fresh token"
+        )
+    if not _TOKEN_PATTERN.fullmatch(token):
+        raise TokenFileError(
+            f"token file {path} must contain a single URL-safe token "
+            "(characters A-Z a-z 0-9 . _ ~ - only, one line); fix the file or "
+            "delete it and restart ghost-deck to generate a fresh token"
         )
     os.chmod(path, 0o600)
     return token

@@ -14,11 +14,37 @@ and be restartable on its own.
 from __future__ import annotations
 
 import os
+import re
 from importlib.resources import files
 from pathlib import Path
 from string import Template
 
 UNIT_NAME = "ghost-deck.service"
+
+#: Arguments matching this need no quoting in an Exec line. Deliberately
+#: conservative: anything else gets double-quoted.
+_SAFE_ARGUMENT = re.compile(r"[A-Za-z0-9%@+=:,./_-]+\Z")
+
+
+def quote_argument(value: str) -> str:
+    """One systemd Exec-line-safe argument.
+
+    Escapes ``%`` (unit specifiers) and ``$`` (variable expansion), and
+    double-quotes anything containing whitespace, quotes, backslashes, or
+    other characters outside a conservative safe set, with backslash and
+    double quote escaped C-style as systemd's quoted-argument parser expects.
+    NUL and newlines cannot be represented in a unit Exec line at all, so
+    they are rejected rather than silently producing an invalid unit.
+    """
+    if "\x00" in value or "\n" in value or "\r" in value:
+        raise ValueError(
+            f"systemd unit arguments cannot contain NUL or newline characters: {value!r}"
+        )
+    escaped = value.replace("%", "%%").replace("$", "$$")
+    if _SAFE_ARGUMENT.fullmatch(escaped):
+        return escaped
+    quoted = escaped.replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{quoted}"'
 
 
 def unit_template() -> str:
@@ -34,13 +60,13 @@ def render_unit(
     token_file: Path,
     port: int,
 ) -> str:
-    """The unit with every placeholder substituted by an explicit path."""
+    """The unit with every placeholder substituted by an explicit, quoted path."""
     return Template(unit_template()).substitute(
-        executable=executable,
-        registry=registry,
-        state=state,
-        token_file=token_file,
-        port=port,
+        executable=quote_argument(str(executable)),
+        registry=quote_argument(str(registry)),
+        state=quote_argument(str(state)),
+        token_file=quote_argument(str(token_file)),
+        port=str(port),
     )
 
 

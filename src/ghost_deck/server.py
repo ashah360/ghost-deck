@@ -260,9 +260,15 @@ async def start_server(
         build_app(service, token, heartbeat=heartbeat),
         shutdown_timeout=_SHUTDOWN_TIMEOUT,
     )
-    await runner.setup()
-    site = web.TCPSite(runner, HOST, port)
-    await site.start()
+    try:
+        await runner.setup()
+        site = web.TCPSite(runner, HOST, port)
+        await site.start()
+    except BaseException:
+        # A failed bind (port in use, etc.) must not leak the runner or its
+        # app; cleanup is safe on a partially set-up runner.
+        await runner.cleanup()
+        raise
 
     stopping = asyncio.Event()
     tasks = (
@@ -293,22 +299,26 @@ async def serve_until_signal(
     stop = asyncio.Event()
     for signum in (signal.SIGINT, signal.SIGTERM):
         loop.add_signal_handler(signum, stop.set)
-    server = await start_server(
-        store=store,
-        registry_path=registry_path,
-        token=token,
-        port=port,
-        poll_interval=poll_interval,
-        sweep_interval=sweep_interval,
-        heartbeat=heartbeat,
-    )
-    _LOG.info("serving on http://%s:%d (loopback only)", HOST, server.port)
+    server: DeckServer | None = None
     try:
+        server = await start_server(
+            store=store,
+            registry_path=registry_path,
+            token=token,
+            port=port,
+            poll_interval=poll_interval,
+            sweep_interval=sweep_interval,
+            heartbeat=heartbeat,
+        )
+        _LOG.info("serving on http://%s:%d (loopback only)", HOST, server.port)
         await stop.wait()
         _LOG.info("shutdown signal received")
     finally:
+        # Startup failures land here too: the signal handlers registered
+        # above are always removed, and a started server is always stopped.
         for signum in (signal.SIGINT, signal.SIGTERM):
             loop.remove_signal_handler(signum)
-        await server.stop()
+        if server is not None:
+            await server.stop()
     _LOG.info("shutdown complete")
     return 0
