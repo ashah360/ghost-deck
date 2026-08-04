@@ -1,0 +1,324 @@
+"""Mac client orchestration: feed → board → hardware, plus key/dial actions.
+
+:class:`MacDeckClient` is the single place where the pieces meet. It owns the
+authoritative render inputs — the latest snapshot, the feed link state, and
+the client-local bank — and every change to any of them recomputes the six
+frames through the pure renderer and hands them to the hardware port's
+latest-frame slot. Pad events arrive from the hardware thread through a
+bounded handoff (a small overwrite-oldest buffer plus one scheduled drain)
+so the asyncio side can never accumulate an unbounded event queue.
+
+Action policy, deliberately narrow:
+
+- An occupied Agent-Key press navigates to that slot's Cursor session via
+  the verified deep link; if the slot is terminal and unread, an idempotent
+  acknowledgement is enqueued after a successful navigation.
+- An empty key, a slot without a navigable ``bc-`` session id, and any press
+  while the feed is down are logged no-ops. No visual press cue is emitted:
+  the six frames always remain a pure function of authoritative state.
+- The dial only changes banks: CW/CC step with wraparound among existing
+  banks, press returns to bank 0. Nothing switches banks automatically.
+- There are no stop/delete/approve/merge mutations of any kind.
+
+Logs carry revisions, banks, statuses, and slot numbers — never the bearer
+token, prompts, repo paths, or raw snapshot payloads.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import signal
+import threading
+from collections import deque
+from collections.abc import Callable
+from typing import Protocol
+
+import aiohttp
+
+from ..domain import is_terminal
+from ..snapshot import Snapshot
+from .actions import AckSender, CursorNavigator, is_valid_bcid
+from .bankstate import BankStore
+from .board import (
+    LedFrame,
+    bank_count,
+    bank_label,
+    bank_slot,
+    clamp_bank,
+    render_board,
+    slot_view_at,
+)
+from .feed import DEFAULT_STALE_AFTER, SnapshotFeed, make_client_session
+from .hardware import CodexMicroPad, FreeMicroSeam, PadEvent, PadEventKind
+
+_LOG = logging.getLogger("ghost_deck.mac.app")
+
+#: Pad events a human can produce vastly outrun this only if something is
+#: wrong; older events are dropped first, which is the right failure mode
+#: for momentary inputs.
+_PAD_EVENT_BUFFER = 32
+
+
+class HardwarePort(Protocol):
+    """What the orchestrator needs from a pad: frames in, events out."""
+
+    def start(
+        self,
+        *,
+        on_event: Callable[[PadEvent], None],
+        on_link: Callable[[bool], None],
+        on_exit: Callable[[], None],
+    ) -> None: ...
+
+    def show(self, frames: tuple[LedFrame, ...]) -> None: ...
+
+    def stop(self, timeout: float = ...) -> bool: ...
+
+
+class MacDeckClient:
+    """One running Mac client. Construct, then ``await run()``."""
+
+    def __init__(
+        self,
+        *,
+        server_url: str,
+        token: str,
+        session: aiohttp.ClientSession,
+        hardware: HardwarePort,
+        bank_store: BankStore,
+        navigator: CursorNavigator | None = None,
+        stale_after: float = DEFAULT_STALE_AFTER,
+    ) -> None:
+        self._session = session
+        self._hardware = hardware
+        self._bank_store = bank_store
+        self._navigator = navigator if navigator is not None else CursorNavigator()
+        self._feed = SnapshotFeed(server_url, token, self, stale_after=stale_after)
+        self._acks = AckSender(server_url, token, session)
+        self._snapshot: Snapshot | None = None
+        self._feed_ok = False
+        self._bank = bank_store.load()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._stop = asyncio.Event()
+        self._stopping = False
+        self._exit_code = 0
+        self._pad_lock = threading.Lock()
+        self._pad_events: deque[PadEvent] = deque(maxlen=_PAD_EVENT_BUFFER)
+        self._pad_drain_scheduled = False
+        self._action_tasks: set[asyncio.Task[None]] = set()
+
+    # -- lifecycle -------------------------------------------------------------
+
+    async def run(self) -> int:
+        """Run until :meth:`request_stop`; always unwinds in order."""
+        self._loop = asyncio.get_running_loop()
+        _LOG.info("starting on bank %d (%s)", self._bank, bank_label(self._bank))
+        self._repaint()  # the pad shows the link-down overlay until proven live
+        self._hardware.start(
+            on_event=self._pad_event_from_thread,
+            on_link=self._pad_link_from_thread,
+            on_exit=self._pad_exit_from_thread,
+        )
+        feed_task = asyncio.create_task(self._feed.run(self._session), name="deck-mac-feed")
+        feed_task.add_done_callback(self._feed_task_finished)
+        try:
+            await self._stop.wait()
+        finally:
+            # Order matters. First reject all new pad work (``_stopping``
+            # gates the pad callbacks and the drain), then stop and join the
+            # event *source* — the hardware thread — and only then drain the
+            # sinks. No event arriving during shutdown may start a navigation
+            # or an acknowledgement. The feed is cancelled early; that is
+            # safe because it only ever repaints.
+            self._stopping = True
+            feed_task.cancel()
+            hardware_stopped = await asyncio.to_thread(self._hardware.stop)
+            await asyncio.gather(feed_task, return_exceptions=True)
+            for task in list(self._action_tasks):
+                task.cancel()
+            if self._action_tasks:
+                await asyncio.gather(*self._action_tasks, return_exceptions=True)
+            await self._acks.aclose()
+        if not hardware_stopped:
+            # Cleanup-to-white is best effort and reported separately; a
+            # thread that failed to *stop* is a real failure and must not
+            # masquerade as a clean exit.
+            _LOG.error("hardware thread failed to stop; exiting with failure")
+            return self._exit_code or 1
+        _LOG.info("shutdown complete")
+        return self._exit_code
+
+    def request_stop(self, *, exit_code: int = 0) -> None:
+        if not self._stop.is_set():
+            self._exit_code = exit_code
+            self._stop.set()
+
+    def _feed_task_finished(self, task: asyncio.Task[None]) -> None:
+        if self._stopping or task.cancelled():
+            return
+        # The feed loops forever by design; ending any other way is a bug
+        # that must be visible, not a silently frozen board.
+        _LOG.error("snapshot feed ended unexpectedly", exc_info=task.exception())
+        self.request_stop(exit_code=1)
+
+    # -- feed listener (event-loop thread) --------------------------------------
+
+    def feed_snapshot(self, snapshot: Snapshot) -> None:
+        self._snapshot = snapshot
+        self._feed_ok = True
+        clamped = clamp_bank(self._bank, snapshot)
+        if clamped != self._bank:
+            _LOG.info(
+                "bank %d no longer exists; clamped to %d (%s)",
+                self._bank,
+                clamped,
+                bank_label(clamped),
+            )
+            self._set_bank(clamped)
+        self._repaint()
+
+    def feed_down(self, reason: str) -> None:
+        self._feed_ok = False
+        self._repaint()
+
+    # -- pad callbacks (hardware thread) -----------------------------------------
+
+    def _pad_event_from_thread(self, event: PadEvent) -> None:
+        if self._stopping:
+            return  # shutdown has begun; no new pad work is accepted
+        loop = self._loop
+        if loop is None or loop.is_closed():
+            return
+        with self._pad_lock:
+            self._pad_events.append(event)
+            if self._pad_drain_scheduled:
+                return
+            self._pad_drain_scheduled = True
+        loop.call_soon_threadsafe(self._drain_pad_events)
+
+    def _pad_link_from_thread(self, up: bool) -> None:
+        # The hardware adapter already repaints on reconnect; nothing to do
+        # here beyond keeping the transition out of the hot path.
+        pass
+
+    def _pad_exit_from_thread(self) -> None:
+        loop = self._loop
+        if loop is None or loop.is_closed() or self._stopping:
+            return
+        loop.call_soon_threadsafe(self._hardware_died)
+
+    def _hardware_died(self) -> None:
+        if self._stopping:
+            return
+        _LOG.error("hardware thread exited unexpectedly")
+        self.request_stop(exit_code=1)
+
+    # -- event handling (event-loop thread) ---------------------------------------
+
+    def _drain_pad_events(self) -> None:
+        with self._pad_lock:
+            events = list(self._pad_events)
+            self._pad_events.clear()
+            self._pad_drain_scheduled = False
+        if self._stopping:
+            return  # events already queued when shutdown began are discarded
+        for event in events:
+            self._handle_pad_event(event)
+
+    def _handle_pad_event(self, event: PadEvent) -> None:
+        if self._stopping:
+            return
+        if event.kind is PadEventKind.DIAL_CW:
+            self._step_bank(1)
+        elif event.kind is PadEventKind.DIAL_CC:
+            self._step_bank(-1)
+        elif event.kind is PadEventKind.DIAL_PRESS:
+            if self._bank != 0:
+                self._set_bank(0)
+                self._repaint()
+        elif event.kind is PadEventKind.KEY_DOWN and event.key_index is not None:
+            self._handle_key_down(event.key_index)
+
+    def _step_bank(self, delta: int) -> None:
+        count = bank_count(self._snapshot)
+        target = (self._bank + delta) % count
+        if target != self._bank:
+            self._set_bank(target)
+            self._repaint()
+
+    def _set_bank(self, bank: int) -> None:
+        self._bank = bank
+        self._bank_store.save(bank)
+        _LOG.info("bank %d (%s)", bank, bank_label(bank))
+
+    def _handle_key_down(self, key_index: int) -> None:
+        if not self._feed_ok:
+            _LOG.info("Agent Key %d pressed while the feed is down; no action", key_index)
+            return
+        slot = bank_slot(self._bank, key_index)
+        view = slot_view_at(self._snapshot, slot)
+        if view is None:
+            _LOG.debug("Agent Key %d (slot %d) is empty; no action", key_index, slot)
+            return
+        bcid = view.cursor_session_id
+        if not is_valid_bcid(bcid):
+            _LOG.warning(
+                "slot %d (status=%s) has no navigable Cursor session id; no action",
+                slot,
+                view.status.value,
+            )
+            return
+        assert bcid is not None
+        _LOG.info(
+            "navigating: slot=%d status=%s unread=%s",
+            slot,
+            view.status.value,
+            view.unread,
+        )
+        task = asyncio.get_running_loop().create_task(
+            self._navigate_and_ack(bcid, view.uid, ack=view.unread and is_terminal(view.status)),
+            name=f"deck-navigate-slot-{slot}",
+        )
+        self._action_tasks.add(task)
+        task.add_done_callback(self._action_tasks.discard)
+
+    async def _navigate_and_ack(self, bcid: str, uid: str, *, ack: bool) -> None:
+        opened = await self._navigator.open_session(bcid)
+        if opened and ack:
+            self._acks.enqueue(uid)
+
+    # -- rendering ---------------------------------------------------------------
+
+    def _repaint(self) -> None:
+        self._hardware.show(render_board(self._snapshot, self._bank, self._feed_ok))
+
+
+async def run_mac_until_signal(
+    *,
+    server_url: str,
+    token: str,
+    seam: FreeMicroSeam,
+    bank_store: BankStore,
+    stale_after: float,
+) -> int:
+    """Assemble the real client and run it until SIGINT/SIGTERM."""
+    loop = asyncio.get_running_loop()
+    session = make_client_session()
+    hardware = CodexMicroPad(seam)
+    client = MacDeckClient(
+        server_url=server_url,
+        token=token,
+        session=session,
+        hardware=hardware,
+        bank_store=bank_store,
+        stale_after=stale_after,
+    )
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        loop.add_signal_handler(signum, client.request_stop)
+    try:
+        return await client.run()
+    finally:
+        for signum in (signal.SIGINT, signal.SIGTERM):
+            loop.remove_signal_handler(signum)
+        await session.close()

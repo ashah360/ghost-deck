@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "ghost-deck"
-version = "0.2.0"
+version = "0.3.0"
 description = "Physical dashboard for Ghost-dispatched Cursor sessions on Codex Micro"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -19,7 +19,14 @@ dependencies = [
 ghost-deck = "ghost_deck.cli:main"
 
 [project.optional-dependencies]
+# The Mac renderer's hardware transport. Pinned exactly: the physical
+# coexistence probe was verified against this release, and FreeMicro is
+# imported lazily so every other command works without it.
+mac = [
+  "freemicro==0.5.0",
+]
 dev = [
+  "freemicro==0.5.0",
   "mypy>=1.18",
   "pytest>=8.4",
   "pytest-asyncio>=1.4",
@@ -48,3 +55,9 @@ python_version = "3.11"
 strict = true
 files = ["src", "tests"]
 mypy_path = "src"
+
+[[tool.mypy.overrides]]
+# FreeMicro 0.5.0 ships no py.typed marker; its callables cross the seam as
+# untyped and are wrapped behind our own typed protocols.
+module = "freemicro.*"
+ignore_missing_imports = true

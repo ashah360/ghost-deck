@@ -11,6 +11,7 @@ from ghost_deck.auth import (
     TokenFileError,
     default_token_path,
     ensure_token,
+    read_token,
     token_matches,
 )
 
@@ -113,6 +114,33 @@ def test_default_token_path_is_outside_hermes(monkeypatch: pytest.MonkeyPatch) -
 def test_default_token_path_honors_xdg(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
     assert default_token_path() == tmp_path / "xdg" / "ghost-deck" / "token"
+
+
+def test_read_token_loads_an_existing_token_without_mutating(tmp_path: Path) -> None:
+    path = tmp_path / "token"
+    path.write_text("copied-from-server\n", "utf-8")
+    path.chmod(0o644)
+
+    assert read_token(path) == "copied-from-server"
+    assert _mode(path) == 0o644  # a pure read: no chmod, no rewrite
+
+
+def test_read_token_never_creates_a_token(tmp_path: Path) -> None:
+    path = tmp_path / "missing" / "token"
+
+    with pytest.raises(TokenFileError, match="copy the server's token file"):
+        read_token(path)
+
+    assert not path.exists()
+
+
+@pytest.mark.parametrize("content", ["", "  \n", "two words\n", "line1\nline2\n"])
+def test_read_token_rejects_unusable_contents(tmp_path: Path, content: str) -> None:
+    path = tmp_path / "token"
+    path.write_text(content, "utf-8")
+
+    with pytest.raises(TokenFileError):
+        read_token(path)
 
 
 def test_token_matches_accepts_exact_bearer_only() -> None:
