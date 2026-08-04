@@ -31,7 +31,7 @@ import logging
 import signal
 import threading
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Protocol
 
 import aiohttp
@@ -60,6 +60,11 @@ _LOG = logging.getLogger("ghost_deck.mac.app")
 #: wrong; older events are dropped first, which is the right failure mode
 #: for momentary inputs.
 _PAD_EVENT_BUFFER = 32
+
+#: How long shutdown waits for the tunnel supervisor task after asking it to
+#: stop; only reached when the stop stage itself failed, in which case the
+#: task is cancelled and reaps its child through its own finally.
+_TUNNEL_JOIN_GRACE = 10.0
 
 
 class HardwarePort(Protocol):
@@ -117,29 +122,44 @@ class MacDeckClient:
     # -- lifecycle -------------------------------------------------------------
 
     async def run(self) -> int:
-        """Run until :meth:`request_stop`; always unwinds in order."""
+        """Run until :meth:`request_stop`; always unwinds in order.
+
+        One lifecycle boundary covers startup, runtime, and shutdown: an
+        exception anywhere — the first repaint, the hardware thread start,
+        any cleanup stage — records one safe named error, forces a nonzero
+        exit, and still attempts every remaining cleanup stage, ending with
+        the terminal health write. No failure may leave the health file
+        claiming ``running``, a tunnel child alive, or a task behind.
+        """
         self._loop = asyncio.get_running_loop()
         _LOG.info("starting on bank %d (%s)", self._bank, bank_label(self._bank))
-        if self._health is not None:
-            self._health.set_bank(self._bank, bank_label(self._bank))
-            self._health.set_client(ClientState.RUNNING)
-        self._repaint()  # the pad shows the link-down overlay until proven live
-        self._hardware.start(
-            on_event=self._pad_event_from_thread,
-            on_link=self._pad_link_from_thread,
-            on_exit=self._pad_exit_from_thread,
-        )
         heartbeat_task: asyncio.Task[None] | None = None
-        if self._health is not None:
-            heartbeat_task = asyncio.create_task(self._health.run(), name="deck-mac-health")
         tunnel_task: asyncio.Task[None] | None = None
-        if self._tunnel is not None:
-            tunnel_task = asyncio.create_task(self._tunnel.run(), name="deck-mac-tunnel")
-            tunnel_task.add_done_callback(self._tunnel_task_finished)
-        feed_task = asyncio.create_task(self._feed.run(self._session), name="deck-mac-feed")
-        feed_task.add_done_callback(self._feed_task_finished)
+        feed_task: asyncio.Task[None] | None = None
+        hardware_started = False
+        hardware_stopped = True
         try:
+            if self._health is not None:
+                self._health.set_bank(self._bank, bank_label(self._bank))
+                self._health.set_client(ClientState.RUNNING)
+            self._repaint()  # the pad shows the link-down overlay until proven live
+            self._hardware.start(
+                on_event=self._pad_event_from_thread,
+                on_link=self._pad_link_from_thread,
+                on_exit=self._pad_exit_from_thread,
+            )
+            hardware_started = True
+            if self._health is not None:
+                heartbeat_task = asyncio.create_task(self._health.run(), name="deck-mac-health")
+            if self._tunnel is not None:
+                tunnel_task = asyncio.create_task(self._tunnel.run(), name="deck-mac-tunnel")
+                tunnel_task.add_done_callback(self._tunnel_task_finished)
+            feed_task = asyncio.create_task(self._feed.run(self._session), name="deck-mac-feed")
+            feed_task.add_done_callback(self._feed_task_finished)
             await self._stop.wait()
+        except Exception as exc:
+            _LOG.exception("mac client failed")
+            self._record_failure(f"client-failed ({type(exc).__name__})")
         finally:
             # Order matters. First reject all new pad work (``_stopping``
             # gates the pad callbacks and the drain), then stop and join the
@@ -149,20 +169,37 @@ class MacDeckClient:
             # safe because it only ever repaints. The tunnel child is
             # terminated and reaped after the feed stops needing it, and the
             # health heartbeat is cancelled last so the terminal document
-            # below is the file's final content.
+            # below is the file's final content. Every stage is individually
+            # guarded: one failing stage is recorded and never skips the rest.
             self._stopping = True
-            feed_task.cancel()
-            hardware_stopped = await asyncio.to_thread(self._hardware.stop)
-            await asyncio.gather(feed_task, return_exceptions=True)
+            if feed_task is not None:
+                feed_task.cancel()
+            if hardware_started:
+                try:
+                    hardware_stopped = await asyncio.to_thread(self._hardware.stop)
+                except Exception:
+                    _LOG.exception("stopping the hardware thread raised")
+                    self._record_failure("shutdown-hardware-stop-failed")
+                    hardware_stopped = False
+            if feed_task is not None:
+                await asyncio.gather(feed_task, return_exceptions=True)
             for task in list(self._action_tasks):
                 task.cancel()
             if self._action_tasks:
                 await asyncio.gather(*self._action_tasks, return_exceptions=True)
-            await self._acks.aclose()
+            await self._guarded_stage("ack-close", self._acks.aclose)
             if self._tunnel is not None:
-                await self._tunnel.stop()
+                await self._guarded_stage("tunnel-stop", self._tunnel.stop)
             if tunnel_task is not None:
-                await asyncio.gather(tunnel_task, return_exceptions=True)
+                # A healthy stop already left the supervisor terminal; the
+                # bound only matters when tunnel-stop itself failed, in
+                # which case cancellation still reaps through run's finally.
+                try:
+                    async with asyncio.timeout(_TUNNEL_JOIN_GRACE):
+                        await asyncio.gather(tunnel_task, return_exceptions=True)
+                except TimeoutError:
+                    tunnel_task.cancel()
+                    await asyncio.gather(tunnel_task, return_exceptions=True)
             if heartbeat_task is not None:
                 heartbeat_task.cancel()
                 await asyncio.gather(heartbeat_task, return_exceptions=True)
@@ -173,10 +210,30 @@ class MacDeckClient:
             _LOG.error("hardware thread failed to stop; exiting with failure")
             self._exit_code = self._exit_code or 1
         if self._health is not None:
-            self._health.publish_stopped(exit_code=self._exit_code)
+            try:
+                self._health.publish_stopped(exit_code=self._exit_code)
+            except Exception:
+                _LOG.exception("the terminal health write failed")
         if self._exit_code == 0:
             _LOG.info("shutdown complete")
         return self._exit_code
+
+    def _record_failure(self, message: str) -> None:
+        """Force a nonzero exit and best-effort record one safe named error."""
+        self._exit_code = self._exit_code or 1
+        if self._health is not None:
+            try:
+                self._health.set_error(message)
+            except Exception:
+                _LOG.exception("recording %r in the health file failed", message)
+
+    async def _guarded_stage(self, name: str, action: Callable[[], Awaitable[None]]) -> None:
+        """One shutdown stage; a failure is recorded and never skips the rest."""
+        try:
+            await action()
+        except Exception:
+            _LOG.exception("shutdown stage %s failed", name)
+            self._record_failure(f"shutdown-{name}-failed")
 
     def request_stop(self, *, exit_code: int = 0) -> None:
         if not self._stop.is_set():

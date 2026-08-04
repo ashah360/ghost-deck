@@ -9,8 +9,9 @@ compact status-item title that never relies on colour alone —
   intentionally disabled).
 - ``GD !`` — controller alive but degraded: feed, pad, or tunnel down.
 - ``GD ×`` — dead: no health file, unreadable/unsupported document, a
-  ``stopped``/``failed`` controller, or a heartbeat older than the staleness
-  threshold. Missing and malformed are never optimistic.
+  ``stopped``/``failed`` controller, or a heartbeat outside the freshness
+  window in either direction (a materially future timestamp is as dead as a
+  stale one). Missing and malformed are never optimistic.
 
 The menu itself carries the read-only detail rows (controller, feed, pad,
 tunnel, bank, revision, update age, last safe error) and exactly one action:
@@ -88,10 +89,19 @@ def parse_health(raw: bytes | None) -> MacHealth | None:
     return health
 
 
+def _is_stale(health: MacHealth, now: float, stale_after: float) -> bool:
+    """A heartbeat outside the freshness window, in either direction.
+
+    A timestamp materially in the *future* is as dead as a stale one — a
+    forged or clock-broken document must never read as fresh forever.
+    """
+    return abs(now - health.updated_at) > stale_after
+
+
 def _title_for(health: MacHealth, now: float, stale_after: float) -> str:
     if health.client is not ClientState.RUNNING:
         return TITLE_DEAD
-    if now - health.updated_at > stale_after:
+    if _is_stale(health, now, stale_after):
         return TITLE_DEAD
     if (
         health.feed is not LinkState.UP
@@ -123,10 +133,15 @@ def menu_model(
                 "error: —",
             ),
         )
-    age = max(0.0, now - health.updated_at)
-    stale = health.client is ClientState.RUNNING and age > stale_after
-    if stale:
-        controller = f"controller: stale (no heartbeat for {age:.0f}s, pid {health.pid})"
+    delta = now - health.updated_at
+    age = max(0.0, delta)
+    if health.client is ClientState.RUNNING and _is_stale(health, now, stale_after):
+        if delta >= 0:
+            controller = f"controller: stale (no heartbeat for {age:.0f}s, pid {health.pid})"
+        else:
+            controller = (
+                f"controller: stale (heartbeat {-delta:.0f}s in the future, pid {health.pid})"
+            )
     else:
         controller = f"controller: {health.client.value} (pid {health.pid})"
     feed = f"feed: {health.feed.value}"

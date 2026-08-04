@@ -382,6 +382,91 @@ async def test_task_cancellation_also_reaps_the_child() -> None:
     assert tunnel.state is TunnelState.STOPPED
 
 
+async def test_stop_during_inflight_spawn_reaps_the_raced_child() -> None:
+    # The review-reproduced race: stop() begins while _spawn_once() is
+    # awaiting, so there is no child to reap yet. The spawn then completes.
+    # Shutdown must be linearizable: stop() may not return until that raced
+    # child is terminated and reaped, and the tunnel must never claim `up`.
+    release = asyncio.Event()
+    children: list[FakeChild] = []
+
+    async def delayed_spawn(argv: Sequence[str]) -> TunnelChild:
+        await release.wait()
+        child = FakeChild()
+        children.append(child)
+        return child
+
+    async def always_ready() -> bool:
+        return True
+
+    states: list[TunnelState] = []
+    tunnel = SshTunnel(
+        destination="ghost@deck-box",
+        local_port=8642,
+        remote_port=8642,
+        spawn=delayed_spawn,
+        probe=always_ready,
+        on_state=states.append,
+    )
+    task = asyncio.create_task(tunnel.run())
+    await asyncio.sleep(0.05)  # the supervisor is now awaiting the spawn
+
+    stop_task = asyncio.create_task(tunnel.stop())
+    await asyncio.sleep(0.05)
+    assert not stop_task.done()  # stop is linearized behind the in-flight spawn
+    assert not children  # nothing spawned yet
+
+    release.set()
+    await asyncio.wait_for(stop_task, timeout=5.0)
+    await asyncio.wait_for(task, timeout=5.0)
+
+    assert len(children) == 1
+    assert children[0].terminated is True
+    assert children[0].returncode is not None  # reaped, not orphaned
+    assert TunnelState.UP not in states  # no late `up` after stop began
+    assert tunnel.state is TunnelState.STOPPED
+
+
+async def test_stop_during_probe_never_publishes_up() -> None:
+    # stop() lands while the child is alive and the probe is still failing;
+    # the probe then succeeds — but only ever *after* the stop has been
+    # requested, deterministically. The child is reaped and `up` never
+    # appears: a probe success that races shutdown must lose.
+    spawner = FakeSpawner()
+    states: list[TunnelState] = []
+    tunnel: SshTunnel | None = None
+
+    async def ready_only_once_stopping() -> bool:
+        assert tunnel is not None
+        return tunnel._stop_requested.is_set()  # noqa: SLF001
+
+    tunnel = SshTunnel(
+        destination="ghost@deck-box",
+        local_port=8642,
+        remote_port=8642,
+        spawn=spawner,
+        probe=ready_only_once_stopping,
+        probe_interval=0.005,
+        on_state=states.append,
+    )
+    task = asyncio.create_task(tunnel.run())
+    await wait_until(lambda: len(spawner.children) == 1)
+
+    await asyncio.wait_for(tunnel.stop(), timeout=5.0)
+    await asyncio.wait_for(task, timeout=5.0)
+
+    assert spawner.children[0].returncode is not None
+    assert TunnelState.UP not in states
+    assert tunnel.state is TunnelState.STOPPED
+
+
+async def test_stop_without_run_returns_immediately() -> None:
+    spawner = FakeSpawner()
+    tunnel = make_tunnel(spawner)
+    await asyncio.wait_for(tunnel.stop(), timeout=1.0)
+    assert spawner.children == []
+
+
 async def test_stop_during_backoff_returns_promptly() -> None:
     spawner = FakeSpawner()
 

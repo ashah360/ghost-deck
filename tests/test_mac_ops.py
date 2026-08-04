@@ -406,6 +406,203 @@ async def test_operations_progression_from_down_to_healthy_to_dead(ops: OpsHarne
     assert ops.menu().title == TITLE_DEAD
 
 
+# -- lifecycle failure matrix ------------------------------------------------------------
+#
+# Any startup, runtime, or cleanup failure must return nonzero, record one
+# safe named error, and still run every remaining cleanup stage: no tunnel
+# child or task may survive, and the final health document says `failed`.
+
+
+class RepaintExplodingHardware(LinkedHardware):
+    def show(self, frames: tuple[LedFrame, ...]) -> None:
+        raise RuntimeError("repaint boom")
+
+
+class StartExplodingHardware(LinkedHardware):
+    def start(self, **kwargs: object) -> None:
+        raise RuntimeError("hardware start boom")
+
+
+class StopRaisingHardware(LinkedHardware):
+    def stop(self, timeout: float = 5.0) -> bool:
+        raise RuntimeError("hardware stop boom")
+
+
+class RunExplodingTunnel(SshTunnel):
+    async def run(self) -> None:
+        raise RuntimeError("tunnel run boom")
+
+
+class StopExplodingTunnel(SshTunnel):
+    async def stop(self) -> None:
+        raise RuntimeError("tunnel stop boom")
+
+
+@pytest.mark.parametrize(
+    ("hardware_cls", "tunnel_cls", "break_acks", "expects_child", "expected_error"),
+    [
+        pytest.param(
+            RepaintExplodingHardware,
+            SshTunnel,
+            False,
+            False,
+            "client-failed (RuntimeError)",
+            id="repaint",
+        ),
+        pytest.param(
+            StartExplodingHardware,
+            SshTunnel,
+            False,
+            False,
+            "client-failed (RuntimeError)",
+            id="hardware-start",
+        ),
+        pytest.param(
+            LinkedHardware,
+            RunExplodingTunnel,
+            False,
+            False,
+            "tunnel-supervisor-ended",
+            id="tunnel-run",
+        ),
+        pytest.param(
+            LinkedHardware,
+            StopExplodingTunnel,
+            False,
+            True,
+            "shutdown-tunnel-stop-failed",
+            id="tunnel-stop",
+        ),
+        pytest.param(
+            StopRaisingHardware,
+            SshTunnel,
+            False,
+            True,
+            "shutdown-hardware-stop-failed",
+            id="hardware-stop",
+        ),
+        pytest.param(
+            LinkedHardware,
+            SshTunnel,
+            True,
+            True,
+            "shutdown-ack-close-failed",
+            id="ack-close",
+        ),
+    ],
+)
+async def test_lifecycle_failure_matrix(
+    hardware_cls: type[LinkedHardware],
+    tunnel_cls: type[SshTunnel],
+    break_acks: bool,
+    expects_child: bool,
+    expected_error: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("ghost_deck.mac.app._TUNNEL_JOIN_GRACE", 0.3)
+    health_path = tmp_path / "health.json"
+    publisher = HealthPublisher(HealthWriter(health_path), tunnel=TunnelHealth.STARTING)
+    spawner = SleeperSpawner()
+    tunnel: SshTunnel | None = None
+
+    def on_tunnel_state(state: TunnelState) -> None:
+        assert tunnel is not None
+        publisher.set_tunnel(state, error=tunnel.last_error)
+
+    tunnel = tunnel_cls(
+        destination="ghost@deck-box",
+        local_port=free_port(),  # nothing listens: the probe never succeeds
+        remote_port=8642,
+        spawn=spawner,
+        probe_interval=0.02,
+        backoff_initial=0.05,
+        backoff_cap=0.2,
+        terminate_grace=2.0,
+        on_state=on_tunnel_state,
+    )
+    hardware = hardware_cls()
+    session = aiohttp.ClientSession()
+    client = MacDeckClient(
+        server_url=f"http://127.0.0.1:{free_port()}",
+        token=TOKEN,
+        session=session,
+        hardware=hardware,
+        bank_store=BankStore(tmp_path / "mac-bank.json"),
+        health=publisher,
+        tunnel=tunnel,
+    )
+    if break_acks:
+
+        async def broken_aclose() -> None:
+            raise RuntimeError("ack close boom")
+
+        monkeypatch.setattr(client._acks, "aclose", broken_aclose)  # noqa: SLF001
+
+    task = asyncio.get_running_loop().create_task(client.run())
+    try:
+        if expects_child:
+            await wait_until(lambda: len(spawner.children) >= 1, timeout=5.0)
+        await wait_until(lambda: task.done() or hardware.started, timeout=5.0)
+        if not task.done():
+            client.request_stop()
+        exit_code = await asyncio.wait_for(task, timeout=10.0)
+    finally:
+        if not task.done():
+            task.cancel()
+            await asyncio.gather(task, return_exceptions=True)
+        for child in spawner.children:
+            if child.returncode is None:
+                child.kill()
+                await child.wait()
+        await session.close()
+
+    assert exit_code == 1
+    # One safe named error, and the terminal document says failed.
+    document = parse_health(read_health_document(health_path))
+    assert document is not None
+    assert document.client is ClientState.FAILED
+    assert document.last_error == expected_error
+    # No child survived any of it, and no client task lingers.
+    for child in spawner.children:
+        assert child.returncode is not None
+    assert not client._action_tasks  # noqa: SLF001
+    if expects_child:
+        assert tunnel.state is TunnelState.STOPPED
+
+
+class ExplodingSink:
+    """A health sink that raises: worse than any real writer ever behaves."""
+
+    def write(self, health: MacHealth) -> bool:
+        raise RuntimeError("sink boom")
+
+
+async def test_broken_health_sink_fails_visibly_and_cleanly(tmp_path: Path) -> None:
+    # The real writer absorbs OSError and never raises; a raising sink is a
+    # programming error. It must surface as a nonzero exit, not a crash,
+    # a leaked task, or a started hardware thread.
+    publisher = HealthPublisher(ExplodingSink())
+    hardware = LinkedHardware()
+    session = aiohttp.ClientSession()
+    client = MacDeckClient(
+        server_url=f"http://127.0.0.1:{free_port()}",
+        token=TOKEN,
+        session=session,
+        hardware=hardware,
+        bank_store=BankStore(tmp_path / "mac-bank.json"),
+        health=publisher,
+    )
+    try:
+        exit_code = await asyncio.wait_for(client.run(), timeout=10.0)
+    finally:
+        await session.close()
+
+    assert exit_code == 1
+    assert hardware.started is False  # the failure preceded any hardware start
+    assert not client._action_tasks  # noqa: SLF001
+
+
 async def test_hardware_death_publishes_failed_with_a_named_error(tmp_path: Path) -> None:
     """The classic freeze: the pad thread dies → health says failed, GD ×."""
     health_path = tmp_path / "health.json"

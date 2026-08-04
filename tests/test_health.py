@@ -158,6 +158,79 @@ def test_writer_failure_is_logged_and_survived(
     assert "could not write the health file" in caplog.text
 
 
+def test_writer_ignores_a_preplanted_permissive_fixed_temp(tmp_path: Path) -> None:
+    # The review-reproduced attack: a pre-existing `health.json.tmp` with
+    # mode 0644 used to survive O_CREAT|O_TRUNC and become the final file's
+    # mode. The temp inode must be fresh and unpredictable, and the final
+    # file must be 0600 regardless of anything pre-planted.
+    path = tmp_path / "health.json"
+    planted = tmp_path / "health.json.tmp"
+    planted.write_text("planted", "utf-8")
+    os.chmod(planted, 0o644)
+
+    assert HealthWriter(path).write(make_health()) is True
+
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert planted.read_text("utf-8") == "planted"  # never used, never truncated
+    assert MacHealth.model_validate_json(path.read_text("utf-8")) == make_health()
+
+
+def test_writer_replaces_a_symlinked_health_path_without_following_it(
+    tmp_path: Path,
+) -> None:
+    victim = tmp_path / "victim"
+    victim.write_text("victim content", "utf-8")
+    path = tmp_path / "health.json"
+    path.symlink_to(victim)
+
+    assert HealthWriter(path).write(make_health()) is True
+
+    # The rename replaced the symlink itself; the target was never written.
+    assert victim.read_text("utf-8") == "victim content"
+    assert not path.is_symlink()
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    assert MacHealth.model_validate_json(path.read_text("utf-8")) == make_health()
+
+
+def test_writer_repeated_and_concurrent_writes_stay_private_and_clean(
+    tmp_path: Path,
+) -> None:
+    import threading
+
+    path = tmp_path / "health.json"
+    writer = HealthWriter(path)
+
+    def hammer(start: int) -> None:
+        for revision in range(start, start + 25):
+            writer.write(make_health(revision=revision))
+
+    threads = [threading.Thread(target=hammer, args=(base,)) for base in (0, 1000, 2000)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    # The final file is private and a complete valid document (atomic
+    # replacement means a reader can never observe a torn write), and no
+    # temp inode survives any of the 75 replacements.
+    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    MacHealth.model_validate_json(path.read_text("utf-8"))
+    assert [entry.name for entry in tmp_path.iterdir()] == ["health.json"]
+
+
+def test_writer_unlinks_the_temp_inode_when_the_replace_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "health.json"
+
+    def broken_replace(src: object, dst: object) -> None:
+        raise OSError("replace refused")
+
+    monkeypatch.setattr(os, "replace", broken_replace)
+    assert HealthWriter(path).write(make_health()) is False
+    assert list(tmp_path.iterdir()) == []  # no temp litter on failure
+
+
 # -- publisher transitions -------------------------------------------------------------
 
 
@@ -248,6 +321,26 @@ def test_repeated_feed_down_with_new_reason_writes() -> None:
     publisher.set_feed_down("stale")
     publisher.set_feed_down("unauthorized")
     assert [doc.feed_reason for doc in sink.documents] == ["stale", "unauthorized"]
+
+
+def test_confirmed_tunnel_up_retires_the_tunnels_own_stale_error() -> None:
+    sink = RecordingSink()
+    publisher = make_publisher(sink, tunnel=TunnelHealth.STARTING)
+    publisher.set_tunnel(TunnelState.DOWN, error="ssh exited with code 255")
+    assert sink.last.last_error == "ssh exited with code 255"
+
+    publisher.set_tunnel(TunnelState.UP)
+    up = sink.last
+    assert up.tunnel is TunnelHealth.UP
+    assert up.last_error is None  # GD ✓ never displays an old tunnel failure
+
+
+def test_tunnel_up_never_retires_another_subsystems_error() -> None:
+    sink = RecordingSink()
+    publisher = make_publisher(sink, tunnel=TunnelHealth.STARTING)
+    publisher.set_error("hardware-thread-exited")
+    publisher.set_tunnel(TunnelState.UP)
+    assert sink.last.last_error == "hardware-thread-exited"
 
 
 # -- heartbeat -------------------------------------------------------------------------

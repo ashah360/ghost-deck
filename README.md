@@ -76,8 +76,10 @@ For a manual development run, forward the server's loopback port yourself, copy 
 ```bash
 ssh -N -L 8642:127.0.0.1:8642 <serving-host> &   # manual stand-in for the supervised forward
 ghost-deck mac --server-url http://127.0.0.1:8642 \
-  --token-file ~/.config/ghost-deck/token
+  --token-file "$HOME/Library/Application Support/Ghost Deck/server-token"
 ```
+
+`--token-file` defaults to `~/Library/Application Support/Ghost Deck/server-token` — the same Mac-native location the production runbook, `install-mac`, and `mac doctor` use — so the flag is only needed for a non-default location.
 
 Requirements on the Mac: the terminal needs **Input Monitoring** for the non-seizing IOKit open, and Work Louder Input can (and should) stay open — this client owns only the six Agent Keys and the top-left dial.
 
@@ -106,7 +108,7 @@ The production shape adds three pieces to the client, all verified end to end wi
 
 - **Supervised SSH forward.** With `--ssh-destination USER@HOST`, `ghost-deck mac` spawns macOS's built-in `/usr/bin/ssh` from an argument list (never a shell) with `-NT`, `BatchMode=yes`, `ExitOnForwardFailure=yes`, keepalives (15 s × 3), and a loopback-bound local forward `127.0.0.1:<local>:127.0.0.1:<remote>`; it respawns the child with bounded exponential backoff and terminates/reaps it on shutdown, so no orphan tunnel survives the client. Readiness is a successful TCP connect to the local forwarded port — never "the ssh process exists" — and the feed simply stays amber until then. The destination is validated to a narrow `user@hostname` shape (no URIs, ports, whitespace, or option-like syntax). Without `--ssh-destination`, the manual-forward development flow above is preserved exactly. The Mac never holds a Cursor API key; the only secret on it is the narrow Ghost Deck bearer token.
 - **Durable health file.** The client atomically writes `~/Library/Application Support/Ghost Deck/health.json` (file `0600` in a `0700` directory; `--health-file` to relocate) at least once per second and immediately on transitions: client/feed/pad/tunnel state, current bank, last snapshot revision, and the last non-secret error. No token, prompt, path, handle, SSH destination, or session id ever appears in it.
-- **Independent menu-bar watchdog.** LEDs freeze when the controller dies, so liveness is judged by a *separate* process: `ghost-deck mac-menubar` (a [rumps](https://github.com/jaredks/rumps) status item, BSD-3-Clause, installed with the `mac` extra) polls the health file once per second. The title never relies on colour alone: `GD ✓` healthy, `GD !` degraded (feed, pad, or tunnel down), `GD ×` dead (missing/malformed health file, a stopped/failed controller, or more than 8 seconds without a heartbeat — never optimistic). The menu shows read-only detail rows; the only action is *Quit Menu Bar*.
+- **Independent menu-bar watchdog.** LEDs freeze when the controller dies, so liveness is judged by a *separate* process: `ghost-deck mac-menubar` (a [rumps](https://github.com/jaredks/rumps) status item, BSD-3-Clause, installed with the `mac` extra) polls the health file once per second. The title never relies on colour alone: `GD ✓` healthy, `GD !` degraded (feed, pad, or tunnel down), `GD ×` dead (missing/malformed health file, a stopped/failed controller, or a heartbeat outside the 8-second freshness window in either direction — never optimistic). The menu shows read-only detail rows; the only action is *Quit Menu Bar*, and a clean quit stays quit until the next login or bootstrap.
 
 ### Install runbook
 
@@ -122,22 +124,21 @@ pipx install 'ghost-deck[mac]'        # or pip install 'ghost-deck[mac]' in a de
 ssh USER@HOST true
 ```
 
-3. Copy **only the server's token file** to the Mac and make it private (placeholder paths — never put a token value in a command line):
+3. Copy **only the server's token file** to the Mac and make it private (placeholder paths — never put a token value in a command line). The support directory is created `0700` up front — the client never loosens a pre-existing directory's permissions, so it must be born private:
 
 ```bash
-mkdir -p "$HOME/Library/Application Support/Ghost Deck"
+install -d -m 700 "$HOME/Library/Application Support/Ghost Deck"
 scp 'USER@HOST:~/.config/ghost-deck/token' "$HOME/Library/Application Support/Ghost Deck/server-token"
 chmod 600 "$HOME/Library/Application Support/Ghost Deck/server-token"
 ```
 
-4. Run the client once in the foreground for physical validation (grant Input Monitoring when prompted; the Agent Keys should render the live board):
+4. Run the client once in the foreground for physical validation (grant Input Monitoring when prompted; the Agent Keys should render the live board). The token is read from the path above by default:
 
 ```bash
-ghost-deck mac --ssh-destination USER@HOST \
-  --token-file "$HOME/Library/Application Support/Ghost Deck/server-token"
+ghost-deck mac --ssh-destination USER@HOST
 ```
 
-5. Render the two LaunchAgents (render-only — `install-mac` never writes) and bootstrap them. The client agent restarts only after an unexpected exit; the watchdog agent is kept alive unconditionally so it outlives the client. There is deliberately no launchd ordering between them — the feed's reconnect loop handles the tunnel and server coming up in any order:
+5. Render the two LaunchAgents (render-only — `install-mac` never writes) and bootstrap them. Both restart only after a crash or nonzero exit — the watchdog outlives the client by being an independent process, and its *Quit Menu Bar* action honestly stays quit until the next login or bootstrap. There is deliberately no launchd ordering between them — the feed's reconnect loop handles the tunnel and server coming up in any order:
 
 ```bash
 mkdir -p ~/Library/LaunchAgents "$HOME/Library/Logs/Ghost Deck"
@@ -153,7 +154,7 @@ The plists carry the token file *path* only — never a token value or any Curso
 
 ### Check the install
 
-`ghost-deck mac doctor` is a narrow read-only check: platform, executable on PATH, token file presence and permissions, the ssh binary, the health file, a TCP connect to the local forwarded port, and the FreeMicro import. It reports and exits — it never creates, repairs, or clicks anything:
+`ghost-deck mac doctor` is a narrow read-only check: platform, executable on PATH, token file presence and permissions, the ssh binary, the controller's health document (judged by the watchdog's own rules — OK only for a running controller with a fresh heartbeat, so a dead controller fails the doctor; a degraded feed/pad/tunnel is reported in the detail but keeps the check OK), a TCP connect to the local forwarded port, and the FreeMicro import. It reports and exits — it never creates, repairs, or clicks anything:
 
 ```bash
 ghost-deck mac doctor

@@ -133,10 +133,14 @@ def test_menubar_program_arguments_are_exact_argv() -> None:
     assert parsed["Label"] == MENUBAR_LABEL
 
 
-def test_menubar_outlives_the_client_with_unconditional_keepalive() -> None:
+def test_menubar_restarts_on_crash_but_a_clean_quit_stays_quit() -> None:
+    # Quit Menu Bar exits 0; SuccessfulExit=false keeps that action honest
+    # (quit stays quit until the next login/bootstrap) while crashes and
+    # nonzero exits still restart. Independence from the client comes from
+    # being a separate agent, not from unconditional keep-alive.
     parsed = parse(render_menubar())
     assert parsed["RunAtLoad"] is True
-    assert parsed["KeepAlive"] is True  # restarted even after a clean quit
+    assert parsed["KeepAlive"] == {"SuccessfulExit": False}
 
 
 def test_agents_declare_no_launchd_ordering_between_each_other() -> None:
@@ -291,7 +295,7 @@ def test_install_mac_menubar_dry_run_renders_the_watchdog(
     assert exit_code == 0
     parsed = plistlib.loads(captured.out.encode("utf-8"))
     assert parsed["Label"] == MENUBAR_LABEL
-    assert parsed["KeepAlive"] is True
+    assert parsed["KeepAlive"] == {"SuccessfulExit": False}
     assert parsed["ProgramArguments"][1] == "mac-menubar"
     assert not (tmp_path / "Library").exists()
 

@@ -12,7 +12,8 @@ from test_health import make_health
 
 from ghost_deck.cli import main
 from ghost_deck.mac.doctor import DoctorCheck, format_report, run_doctor
-from ghost_deck.mac.health import HealthWriter
+from ghost_deck.mac.health import ClientState, HealthWriter, LinkState
+from ghost_deck.mac.menubar import STALE_AFTER
 
 NOW = 1_785_000_000.0
 
@@ -100,22 +101,85 @@ def test_ssh_binary_check(tmp_path: Path) -> None:
     assert run(tmp_path, ssh_path=str(fake_ssh))["ssh binary"].ok is True
 
 
-def test_health_file_states(tmp_path: Path) -> None:
+def test_missing_health_file_fails(tmp_path: Path) -> None:
+    # The review-reproduced bug: a missing document read as OK. The health
+    # check certifies a live controller, so absence must fail.
     absent = run(tmp_path)["health file"]
-    assert absent.ok is True  # not-yet-written is normal before the first run
-    assert "not written yet" in absent.detail
+    assert absent.ok is False
+    assert "missing or unreadable" in absent.detail
+    assert "is ghost-deck mac running?" in absent.detail
 
+
+def test_malformed_health_file_fails(tmp_path: Path) -> None:
     malformed = tmp_path / "broken.json"
     malformed.write_text("{broken", "utf-8")
-    check = run(tmp_path, health_file=malformed)["health file"]
-    assert check.ok is False
+    assert run(tmp_path, health_file=malformed)["health file"].ok is False
 
+
+@pytest.mark.parametrize("state", [ClientState.STOPPED, ClientState.FAILED])
+def test_stopped_or_failed_controller_fails(tmp_path: Path, state: ClientState) -> None:
+    live = tmp_path / "health.json"
+    HealthWriter(live).write(make_health(updated_at=NOW - 1.0, client=state))
+    check = run(tmp_path, health_file=live)["health file"]
+    assert check.ok is False
+    assert state.value in check.detail
+
+
+def test_stale_heartbeat_fails(tmp_path: Path) -> None:
+    live = tmp_path / "health.json"
+    HealthWriter(live).write(make_health(updated_at=NOW - STALE_AFTER - 1.0))
+    check = run(tmp_path, health_file=live)["health file"]
+    assert check.ok is False
+    assert "stale" in check.detail
+
+
+def test_materially_future_heartbeat_fails(tmp_path: Path) -> None:
+    live = tmp_path / "health.json"
+    HealthWriter(live).write(make_health(updated_at=NOW + STALE_AFTER + 60.0))
+    check = run(tmp_path, health_file=live)["health file"]
+    assert check.ok is False
+    assert "future" in check.detail
+
+
+def test_degraded_controller_is_ok_but_reported_accurately(tmp_path: Path) -> None:
+    live = tmp_path / "health.json"
+    HealthWriter(live).write(
+        make_health(updated_at=NOW - 1.0, feed=LinkState.DOWN, feed_reason="stale")
+    )
+    check = run(tmp_path, health_file=live)["health file"]
+    assert check.ok is True  # the controller itself is alive
+    assert "feed: down (stale)" in check.detail
+
+
+def test_healthy_controller_is_ok_with_detail(tmp_path: Path) -> None:
     live = tmp_path / "health.json"
     HealthWriter(live).write(make_health(updated_at=NOW - 3.0))
     check = run(tmp_path, health_file=live)["health file"]
     assert check.ok is True
-    assert "controller running" in check.detail
-    assert "3s ago" in check.detail
+    assert "controller: running" in check.detail
+    assert "updated: 3s ago" in check.detail
+
+
+def test_dead_controller_makes_doctor_exit_nonzero(tmp_path: Path) -> None:
+    # Everything else can pass; a dead controller alone must fail the run.
+    good_token = write_token(tmp_path / "good-token")
+    fake_ssh = tmp_path / "ssh"
+    fake_ssh.write_text("#!/bin/sh\nexit 0\n", "utf-8")
+    fake_ssh.chmod(0o755)
+    stopped = tmp_path / "health.json"
+    HealthWriter(stopped).write(make_health(updated_at=NOW, client=ClientState.STOPPED))
+    with socket.socket() as listener:
+        listener.bind(("127.0.0.1", 0))
+        listener.listen(1)
+        checks = run(
+            tmp_path,
+            token_file=good_token,
+            ssh_path=str(fake_ssh),
+            health_file=stopped,
+            local_port=int(listener.getsockname()[1]),
+        )
+    assert checks["health file"].ok is False
+    assert not all(check.ok for check in checks.values())  # doctor exits nonzero
 
 
 def test_local_port_check_proves_a_tcp_connect(tmp_path: Path) -> None:
@@ -145,6 +209,51 @@ def test_report_format_is_one_stable_line_per_check(tmp_path: Path) -> None:
     assert len(lines) == len(CHECK_NAMES)
     for line in lines:
         assert line.startswith(("ok  ", "FAIL"))
+
+
+def test_cli_doctor_preserves_explicit_flags_given_before_the_subcommand(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The review-reproduced bug: values before "doctor" were silently
+    # replaced by the subparser's defaults, so the doctor inspected another
+    # path and port. Both positions must preserve explicit values.
+    token = write_token(tmp_path / "custom-token")
+    health = tmp_path / "custom-health.json"
+    main(
+        [
+            "mac",
+            "--token-file",
+            str(token),
+            "--health-file",
+            str(health),
+            "--server-url",
+            "http://127.0.0.1:9999",
+            "doctor",
+        ]
+    )
+    out = capsys.readouterr().out
+    assert str(token) in out
+    assert str(health) in out
+    assert "127.0.0.1:9999" in out
+
+
+def test_cli_doctor_accepts_flags_after_the_subcommand(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    token = write_token(tmp_path / "custom-token")
+    main(["mac", "doctor", "--token-file", str(token)])
+    assert str(token) in capsys.readouterr().out
+
+
+def test_cli_doctor_explicit_child_flag_overrides_parent_flag(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    before = write_token(tmp_path / "before-token")
+    after = write_token(tmp_path / "after-token")
+    main(["mac", "--token-file", str(before), "doctor", "--token-file", str(after)])
+    out = capsys.readouterr().out
+    assert str(after) in out
+    assert str(before) not in out
 
 
 @pytest.mark.skipif(sys.platform == "darwin", reason="verdict differs on macOS")

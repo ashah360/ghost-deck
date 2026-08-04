@@ -72,6 +72,26 @@ def test_unsupported_health_version_parses_as_none() -> None:
     assert parse_health(raw.encode("utf-8")) is None
 
 
+def test_documents_with_extra_fields_parse_as_none() -> None:
+    # The schema is exact in both directions (extra='forbid'): a document
+    # carrying anything beyond the contract is not this contract.
+    import json
+
+    document = json.loads(make_health().model_dump_json())
+    document["token"] = "smuggled"
+    assert parse_health(json.dumps(document).encode("utf-8")) is None
+
+
+@pytest.mark.parametrize("timestamp", ["NaN", "Infinity", "-Infinity", "-1"])
+def test_non_finite_or_negative_timestamps_parse_as_none(timestamp: str) -> None:
+    import json
+
+    document = json.loads(make_health().model_dump_json())
+    document["updated_at"] = json.loads(timestamp)
+    raw = json.dumps(document, allow_nan=True).encode("utf-8")
+    assert parse_health(raw) is None
+
+
 def test_valid_document_round_trips(tmp_path: Path) -> None:
     path = tmp_path / "health.json"
     HealthWriter(path).write(make_health())
@@ -113,6 +133,17 @@ def test_stale_heartbeat_is_dead() -> None:
 
 def test_heartbeat_at_the_threshold_is_still_alive() -> None:
     assert model(updated_at=NOW - STALE_AFTER).title == TITLE_HEALTHY
+
+
+def test_materially_future_heartbeat_is_dead_not_fresh_forever() -> None:
+    result = model(updated_at=NOW + STALE_AFTER + 3600.0)
+    assert result.title == TITLE_DEAD
+    assert result.rows[0] == "controller: stale (heartbeat 3608s in the future, pid 4242)"
+
+
+def test_slightly_future_heartbeat_within_the_window_is_alive() -> None:
+    # Sub-threshold skew (atomic write vs. clock read jitter) stays healthy.
+    assert model(updated_at=NOW + STALE_AFTER - 1.0).title == TITLE_HEALTHY
 
 
 def test_feed_down_is_degraded_with_reason() -> None:

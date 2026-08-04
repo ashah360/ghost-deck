@@ -280,7 +280,7 @@ def _build_parser() -> argparse.ArgumentParser:
         type=Path,
         default=None,
         help="API bearer token file copied from the serving host "
-        f"(default: {default_token_path()})",
+        f"(default: {_default_mac_token_path()})",
     )
     mac.add_argument(
         "--stale-after",
@@ -322,23 +322,27 @@ def _build_parser() -> argparse.ArgumentParser:
         "doctor",
         help="read-only checks of the Mac install; reports and exits, never fixes",
     )
+    # These options share their destinations with the parent ``mac`` parser
+    # (both positions are supported). SUPPRESS is essential: argparse copies
+    # a subparser's parsed namespace over the parent's, so a plain default
+    # here would silently discard an explicit value given before "doctor".
     doctor.add_argument(
         "--server-url",
         type=_server_url,
-        default=DEFAULT_MAC_SERVER_URL,
+        default=argparse.SUPPRESS,
         help="loopback URL whose port is probed for a live forward "
         f"(default: {DEFAULT_MAC_SERVER_URL})",
     )
     doctor.add_argument(
         "--token-file",
         type=Path,
-        default=None,
+        default=argparse.SUPPRESS,
         help=f"token file to inspect (default: {_default_mac_token_path()})",
     )
     doctor.add_argument(
         "--health-file",
         type=Path,
-        default=None,
+        default=argparse.SUPPRESS,
         help=f"health file to inspect (default: {default_health_path()})",
     )
 
@@ -574,7 +578,7 @@ def _cmd_mac(args: argparse.Namespace) -> int:
     from .mac.health import HealthPublisher, HealthWriter, TunnelHealth
     from .mac.tunnel import SshTunnel, TunnelState
 
-    token_path: Path = args.token_file if args.token_file is not None else default_token_path()
+    token_path: Path = args.token_file if args.token_file is not None else _default_mac_token_path()
     logging.basicConfig(
         stream=sys.stderr,
         level=logging.INFO,

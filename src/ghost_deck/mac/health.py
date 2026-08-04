@@ -24,15 +24,17 @@ health reporting must never take the board down.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import os
+import tempfile
 import time
 from collections.abc import Awaitable, Callable
 from enum import StrEnum
 from pathlib import Path
 from typing import Protocol
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from .board import bank_label
 from .tunnel import TunnelState
@@ -86,13 +88,19 @@ class TunnelHealth(StrEnum):
 
 
 class MacHealth(BaseModel):
-    """One complete health document. Frozen; exactly these fields."""
+    """One complete health document. Frozen; exactly these fields.
 
-    model_config = ConfigDict(frozen=True)
+    ``extra='forbid'`` keeps the schema exact in both directions: the
+    watchdog rejects documents carrying anything beyond this contract, and
+    the timestamp must be a finite, non-negative epoch — ``NaN``/infinite
+    heartbeats would otherwise defeat every staleness comparison.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
 
     health_version: int
-    pid: int
-    updated_at: float
+    pid: int = Field(ge=0)
+    updated_at: float = Field(ge=0, allow_inf_nan=False)
     client: ClientState
     feed: LinkState
     feed_reason: str | None
@@ -121,7 +129,17 @@ class HealthWriter:
         return self._path
 
     def write(self, health: MacHealth) -> bool:
-        """Persist ``health`` atomically. Failure is logged, never raised."""
+        """Persist ``health`` atomically. Failure is logged, never raised.
+
+        The temp inode is fresh, unpredictable, and same-directory
+        (``mkstemp``: ``O_CREAT|O_EXCL``, so a pre-planted file or symlink
+        at any guessable name can neither leak the mode nor redirect the
+        write), explicitly ``fchmod``'d to ``0600`` before content is
+        written, and unlinked on every failure path. The atomic replace
+        keeps those permissions on the final path even when replacing a
+        tampered or symlinked ``health.json``. A pre-existing parent
+        directory is never chmodded.
+        """
         try:
             directory = self._path.parent
             try:
@@ -130,13 +148,18 @@ class HealthWriter:
                 pass
             else:
                 os.chmod(directory, 0o700)
-            tmp = self._path.with_name(self._path.name + ".tmp")
-            fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            fd, tmp_name = tempfile.mkstemp(prefix=self._path.name + ".", dir=directory)
             try:
-                os.write(fd, (health.model_dump_json() + "\n").encode("utf-8"))
-            finally:
-                os.close(fd)
-            os.replace(tmp, self._path)
+                try:
+                    os.fchmod(fd, 0o600)
+                    os.write(fd, (health.model_dump_json() + "\n").encode("utf-8"))
+                finally:
+                    os.close(fd)
+                os.replace(tmp_name, self._path)
+            except OSError:
+                with contextlib.suppress(OSError):
+                    os.unlink(tmp_name)
+                raise
         except OSError as exc:
             _LOG.warning("could not write the health file: %s; continuing", exc)
             return False
@@ -177,6 +200,7 @@ class HealthPublisher:
         self._bank_label = bank_label(0)
         self._revision: int | None = None
         self._last_error: str | None = None
+        self._error_from_tunnel = False
         self._finished = False
 
     def current(self) -> MacHealth:
@@ -228,8 +252,16 @@ class HealthPublisher:
     def set_tunnel(self, state: TunnelState, *, error: str | None = None) -> None:
         health_state = TunnelHealth.from_tunnel(state)
         changed = self._tunnel is not health_state
-        if error is not None and self._last_error != error:
-            self._last_error = error
+        if error is not None:
+            if self._last_error != error:
+                self._last_error = error
+                changed = True
+            self._error_from_tunnel = True
+        elif health_state is TunnelHealth.UP and self._error_from_tunnel:
+            # A confirmed up transition retires the tunnel's own stale
+            # failure — but never an error some other subsystem reported.
+            self._last_error = None
+            self._error_from_tunnel = False
             changed = True
         if changed:
             self._tunnel = health_state
@@ -242,6 +274,7 @@ class HealthPublisher:
             self._publish()
 
     def set_error(self, message: str) -> None:
+        self._error_from_tunnel = False
         if self._last_error != message:
             self._last_error = message
             self._publish()

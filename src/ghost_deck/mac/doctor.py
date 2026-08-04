@@ -2,9 +2,10 @@
 
 Seven checks, each answering one question an operator would otherwise chase
 by hand: is this macOS, is the executable resolvable for launchd, is the
-token file present and private, is OpenSSH where the tunnel expects it, has
-the controller written a health document, does the local forwarded port
-accept a connection, and does FreeMicro import.
+token file present and private, is OpenSSH where the tunnel expects it, is
+the controller alive per its health document (running with a fresh
+heartbeat, judged by the watchdog's own rules), does the local forwarded
+port accept a connection, and does FreeMicro import.
 
 Strictly read-only by design: no directory is created, no permission is
 "repaired", no dialog is clicked, nothing is written. The command reports
@@ -89,25 +90,24 @@ def _check_ssh(ssh_path: str) -> DoctorCheck:
 
 
 def _check_health_file(health_file: Path, clock: Callable[[], float]) -> DoctorCheck:
-    # Imported lazily-adjacent: parsing reuses the watchdog's fail-closed
-    # readers, so the doctor can never be more optimistic than the menu bar.
-    from .menubar import parse_health, read_health_document
+    # The verdict reuses the watchdog's pure model, so the doctor is never
+    # more optimistic than the menu bar: OK requires a parseable supported
+    # document with a running controller and a fresh heartbeat. A dead
+    # controller — missing, malformed, stopped, failed, stale, or a
+    # materially future timestamp — fails the check. Degraded feed/pad/
+    # tunnel keeps the check OK but is reported accurately in the detail.
+    from .menubar import TITLE_DEAD, menu_model, parse_health, read_health_document
 
-    if not health_file.exists():
-        return DoctorCheck(
-            "health file",
-            True,
-            f"{health_file} not written yet (the client writes it when it runs)",
-        )
     health = parse_health(read_health_document(health_file))
     if health is None:
-        return DoctorCheck("health file", False, f"{health_file} exists but is not readable")
-    age = max(0.0, clock() - health.updated_at)
-    return DoctorCheck(
-        "health file",
-        True,
-        f"{health_file} (controller {health.client.value}, updated {age:.0f}s ago)",
-    )
+        return DoctorCheck(
+            "health file",
+            False,
+            f"{health_file} is missing or unreadable; is ghost-deck mac running?",
+        )
+    model = menu_model(health, clock())
+    detail = "; ".join((model.rows[0], model.rows[1], model.rows[2], model.rows[3], model.rows[6]))
+    return DoctorCheck("health file", model.title != TITLE_DEAD, f"{health_file}: {detail}")
 
 
 def _check_local_port(port: int) -> DoctorCheck:

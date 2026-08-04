@@ -8,14 +8,16 @@ writes to the machine; installation is the documented ``launchctl bootstrap``
 step in the README.
 
 Two independent agents, deliberately without any launchd ordering between
-them or anything else:
+them or anything else. Both use ``KeepAlive``/``SuccessfulExit=false`` —
+restart after a crash or nonzero exit, stay stopped after a deliberate
+clean exit:
 
-- ``com.ghost-deck.mac`` runs the client; it restarts only after a nonzero
-  or unexpected exit (``KeepAlive``/``SuccessfulExit=false``), because a
-  deliberate stop must stay stopped.
-- ``com.ghost-deck.menubar`` runs the watchdog; it is kept alive
-  unconditionally, because its entire job is to outlive the client and turn
-  visibly unhealthy when the client dies.
+- ``com.ghost-deck.mac`` runs the client; a deliberate stop must stay
+  stopped.
+- ``com.ghost-deck.menubar`` runs the watchdog. It outlives the client
+  because it is a separate process with its own restart policy, and its
+  *Quit Menu Bar* action is honest: a clean quit stays quit until the next
+  login or bootstrap instead of being resurrected a second later.
 
 Substituted values are XML-escaped, and control characters (including
 newlines and NUL) are rejected outright — a path or destination that cannot

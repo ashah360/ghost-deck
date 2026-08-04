@@ -212,6 +212,8 @@ class SshTunnel:
         self._child: TunnelChild | None = None
         self._failures = 0
         self._stop_requested = asyncio.Event()
+        self._running = False
+        self._terminal = asyncio.Event()
 
     @property
     def state(self) -> TunnelState:
@@ -230,14 +232,22 @@ class SshTunnel:
 
     async def run(self) -> None:
         """Supervise until :meth:`stop`; always leaves no child behind."""
+        self._running = True
         try:
             while not self._stop_requested.is_set():
                 self._set_state(TunnelState.STARTING)
                 child = await self._spawn_once()
+                if child is not None:
+                    self._child = child
+                if self._stop_requested.is_set():
+                    # stop() may have begun while the spawn was in flight and
+                    # found no child to reap; a child that raced into
+                    # existence is reaped in the finally below, before the
+                    # terminal event releases stop().
+                    break
                 if child is None:
                     await self._backoff()
                     continue
-                self._child = child
                 code = await self._watch(child)
                 self._child = None
                 if self._stop_requested.is_set():
@@ -248,14 +258,28 @@ class SshTunnel:
                 await self._backoff()
         finally:
             # Reached on stop and on task cancellation alike: the child is
-            # terminated, escalated, and reaped before the state goes stopped.
-            await self._reap()
-            self._set_state(TunnelState.STOPPED)
+            # terminated, escalated, and reaped before the state goes
+            # stopped — and the terminal event fires even if reaping raises,
+            # so stop() can never wait forever.
+            try:
+                await self._reap()
+            finally:
+                self._set_state(TunnelState.STOPPED)
+                self._terminal.set()
 
     async def stop(self) -> None:
-        """Graceful shutdown: SIGTERM, bounded wait, SIGKILL, reap."""
+        """Graceful shutdown: SIGTERM, bounded wait, SIGKILL, reap.
+
+        Linearizable against the supervisor loop: after requesting the stop
+        and reaping any currently-known child, this waits for :meth:`run`
+        to reach its terminal state, so a spawn that was in flight when the
+        stop began cannot leave a surviving child or a late ``up``
+        transition behind. Does not return until the supervisor is done.
+        """
         self._stop_requested.set()
         await self._reap()
+        if self._running:
+            await self._terminal.wait()
 
     # -- one child lifetime ------------------------------------------------------
 
@@ -276,7 +300,13 @@ class SshTunnel:
             done, _pending = await asyncio.wait(
                 {wait_task, probe_task}, return_when=asyncio.FIRST_COMPLETED
             )
-            if probe_task in done and wait_task not in done:
+            if (
+                probe_task in done
+                and wait_task not in done
+                # A stop that began at any await boundary wins: never
+                # publish `up` once shutdown is underway.
+                and not self._stop_requested.is_set()
+            ):
                 self._failures = 0
                 self._last_error = None
                 _LOG.info("tunnel up: local port %d accepts connections", self._local_port)

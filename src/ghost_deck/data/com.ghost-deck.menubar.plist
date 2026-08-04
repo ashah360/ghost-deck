@@ -4,11 +4,12 @@
   Ghost Deck menu-bar watchdog LaunchAgent template, rendered by the
   install-mac dry run (component: menubar).
 
-  KeepAlive is unconditionally true: the watchdog's entire job is to stay
-  alive and turn visibly unhealthy when the client dies, so it must outlive
-  the client and be restarted even after a clean exit. It reads only the
-  health file; there is no token, no network access, and no ordering
-  relation to the client agent.
+  KeepAlive/SuccessfulExit=false makes the Quit Menu Bar action honest: a
+  deliberate clean quit stays quit until the next login or bootstrap, while
+  a crash or nonzero exit is restarted. The watchdog still outlives the
+  client because it is an independent process with its own restart policy
+  and no ordering relation to the client agent. It reads only the health
+  file; there is no token and no network access.
 -->
 <plist version="1.0">
 <dict>
@@ -24,7 +25,10 @@
 	<key>RunAtLoad</key>
 	<true/>
 	<key>KeepAlive</key>
-	<true/>
+	<dict>
+		<key>SuccessfulExit</key>
+		<false/>
+	</dict>
 	<key>ThrottleInterval</key>
 	<integer>10</integer>
 	<key>StandardOutPath</key>
