@@ -272,7 +272,9 @@ def test_first_paint_is_the_exact_verified_thstatus_payload(rig: PadRig) -> None
     device = rig.connect(FakeDevice())
 
     wait_for(lambda: device.sent)
-    running_entry = {"id": 0, "c": 0x304FFE, "b": 1.0, "e": 1, "s": 0.0}
+    # Running pulses: the firmware-safe shallow-breath effect (6) at the
+    # vendor's selected-thread cadence 0.4, full target brightness.
+    running_entry = {"id": 0, "c": 0x304FFE, "b": 1.0, "e": 6, "s": 0.4}
     empty_entry = {"c": 0xFFFFFF, "b": 0.1, "e": 6, "s": 0.25}
     assert device.sent[0] == {
         "m": "v.oai.thstatus",

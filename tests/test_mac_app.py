@@ -22,6 +22,7 @@ from ghost_deck.mac.app import MacDeckClient
 from ghost_deck.mac.bankstate import BankStore
 from ghost_deck.mac.board import (
     EMPTY_FRAME,
+    FACTORY_WHITE_FRAME,
     KEYS_PER_BANK,
     LINK_DOWN_FRAME,
     LedFrame,
@@ -170,6 +171,25 @@ async def test_snapshot_repaints_the_current_bank(make_rig: MakeRig) -> None:
     rig = await make_rig()
     rig.client.feed_snapshot(ONE_BANK)
     assert rig.hardware.frames[-1] == render_board(ONE_BANK, 0, True)
+
+
+# -- startup semantics: factory white until the feed resolves either way -----------
+
+
+async def test_explicit_feed_down_during_bootstrap_paints_amber(make_rig: MakeRig) -> None:
+    rig = await make_rig()
+    # An explicit failure result resolves the bootstrap: the board must now
+    # honestly claim link-down, never linger on the factory look.
+    rig.client.feed_down("connect-failed (ClientConnectorError)")
+    assert rig.hardware.frames[-1] == (LINK_DOWN_FRAME,) * KEYS_PER_BANK
+
+
+async def test_valid_empty_snapshot_paints_dim_breathing_white(make_rig: MakeRig) -> None:
+    rig = await make_rig()
+    # A valid connected-but-empty snapshot is healthy: very dim breathing
+    # white, clearly distinct from the factory-white bootstrap look.
+    rig.client.feed_snapshot(make_snapshot())
+    assert rig.hardware.frames[-1] == (EMPTY_FRAME,) * KEYS_PER_BANK
 
 
 async def test_feed_down_renders_the_amber_overlay(make_rig: MakeRig) -> None:
@@ -326,7 +346,7 @@ async def test_failed_navigation_never_acks(make_rig: MakeRig) -> None:
 # -- lifecycle ---------------------------------------------------------------------
 
 
-async def test_run_paints_down_overlay_then_shuts_down_cleanly(make_rig: MakeRig) -> None:
+async def test_run_paints_factory_white_first_then_shuts_down_cleanly(make_rig: MakeRig) -> None:
     rig = await make_rig()
     task = asyncio.get_running_loop().create_task(rig.client.run())
     try:
@@ -334,8 +354,9 @@ async def test_run_paints_down_overlay_then_shuts_down_cleanly(make_rig: MakeRig
         while not rig.hardware.started and time.monotonic() < deadline:
             await asyncio.sleep(0.005)
         assert rig.hardware.started
-        # Before any snapshot has been proven, the board must show link-down.
-        assert rig.hardware.frames[0] == (LINK_DOWN_FRAME,) * KEYS_PER_BANK
+        # Until the feed produces a snapshot or an explicit failure, the
+        # board stays factory-like solid white — never a claimed link-down.
+        assert rig.hardware.frames[0] == (FACTORY_WHITE_FRAME,) * KEYS_PER_BANK
     finally:
         rig.client.request_stop()
         exit_code = await asyncio.wait_for(task, timeout=10.0)

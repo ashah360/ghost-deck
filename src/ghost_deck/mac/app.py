@@ -14,8 +14,9 @@ Action policy, deliberately narrow:
   the verified deep link; if the slot is terminal and unread, an idempotent
   acknowledgement is enqueued after a successful navigation.
 - An empty key, a slot without a navigable ``bc-`` session id, and any press
-  while the feed is down are logged no-ops. No visual press cue is emitted:
-  the six frames always remain a pure function of authoritative state.
+  while the feed is not live (unresolved bootstrap or explicit down) are
+  logged no-ops. No visual press cue is emitted: the six frames always
+  remain a pure function of authoritative state.
 - The dial only changes banks: CW/CC step with wraparound among existing
   banks, press returns to bank 0. Nothing switches banks automatically.
 - There are no stop/delete/approve/merge mutations of any kind.
@@ -32,6 +33,7 @@ import signal
 import threading
 from collections import deque
 from collections.abc import Awaitable, Callable
+from enum import Enum, auto
 from typing import Protocol
 
 import aiohttp
@@ -41,6 +43,8 @@ from ..snapshot import Snapshot
 from .actions import AckSender, CursorNavigator, is_valid_bcid
 from .bankstate import BankStore
 from .board import (
+    FACTORY_WHITE_FRAME,
+    KEYS_PER_BANK,
     LedFrame,
     bank_count,
     bank_label,
@@ -65,6 +69,21 @@ _PAD_EVENT_BUFFER = 32
 #: stop; only reached when the stop stage itself failed, in which case the
 #: task is cancelled and reaps its child through its own finally.
 _TUNNEL_JOIN_GRACE = 10.0
+
+
+class _FeedState(Enum):
+    """The feed link as the renderer must see it, bootstrap included.
+
+    Until the feed has produced either a valid snapshot or an explicit
+    failure, the link is *unresolved*: the pad keeps its factory-like solid
+    white rather than claiming a link-down that has not actually happened.
+    Every explicit feed result — down/stale/auth/protocol failures included —
+    resolves the state permanently to LIVE or DOWN.
+    """
+
+    UNRESOLVED = auto()
+    LIVE = auto()
+    DOWN = auto()
 
 
 class HardwarePort(Protocol):
@@ -108,7 +127,7 @@ class MacDeckClient:
         self._feed = SnapshotFeed(server_url, token, self, stale_after=stale_after)
         self._acks = AckSender(server_url, token, session)
         self._snapshot: Snapshot | None = None
-        self._feed_ok = False
+        self._feed_state = _FeedState.UNRESOLVED
         self._bank = bank_store.load()
         self._loop: asyncio.AbstractEventLoop | None = None
         self._stop = asyncio.Event()
@@ -142,7 +161,7 @@ class MacDeckClient:
             if self._health is not None:
                 self._health.set_bank(self._bank, bank_label(self._bank))
                 self._health.set_client(ClientState.RUNNING)
-            self._repaint()  # the pad shows the link-down overlay until proven live
+            self._repaint()  # factory white until the feed resolves either way
             self._hardware.start(
                 on_event=self._pad_event_from_thread,
                 on_link=self._pad_link_from_thread,
@@ -264,7 +283,7 @@ class MacDeckClient:
 
     def feed_snapshot(self, snapshot: Snapshot) -> None:
         self._snapshot = snapshot
-        self._feed_ok = True
+        self._feed_state = _FeedState.LIVE
         if self._health is not None:
             self._health.set_feed_up(snapshot.revision)
         clamped = clamp_bank(self._bank, snapshot)
@@ -279,7 +298,7 @@ class MacDeckClient:
         self._repaint()
 
     def feed_down(self, reason: str) -> None:
-        self._feed_ok = False
+        self._feed_state = _FeedState.DOWN
         if self._health is not None:
             self._health.set_feed_down(reason)
         self._repaint()
@@ -366,8 +385,8 @@ class MacDeckClient:
         _LOG.info("bank %d (%s)", bank, bank_label(bank))
 
     def _handle_key_down(self, key_index: int) -> None:
-        if not self._feed_ok:
-            _LOG.info("Agent Key %d pressed while the feed is down; no action", key_index)
+        if self._feed_state is not _FeedState.LIVE:
+            _LOG.info("Agent Key %d pressed while the feed is not live; no action", key_index)
             return
         slot = bank_slot(self._bank, key_index)
         view = slot_view_at(self._snapshot, slot)
@@ -404,7 +423,14 @@ class MacDeckClient:
     # -- rendering ---------------------------------------------------------------
 
     def _repaint(self) -> None:
-        self._hardware.show(render_board(self._snapshot, self._bank, self._feed_ok))
+        if self._feed_state is _FeedState.UNRESOLVED:
+            # Before Ghost Deck has proven or explicitly failed the feed,
+            # the six Agent Keys keep their factory-like solid white.
+            self._hardware.show((FACTORY_WHITE_FRAME,) * KEYS_PER_BANK)
+            return
+        self._hardware.show(
+            render_board(self._snapshot, self._bank, self._feed_state is _FeedState.LIVE)
+        )
 
 
 async def run_mac_until_signal(

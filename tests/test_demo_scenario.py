@@ -8,6 +8,7 @@ from pathlib import Path
 
 from ghost_deck.demo.scenario import (
     SCHEMA_ID,
+    LinkState,
     ScenarioDocument,
     ScenarioFrame,
     ScenarioStep,
@@ -22,6 +23,7 @@ from ghost_deck.mac.board import (
     EMPTY_BRIGHTNESS,
     FULL_BRIGHTNESS,
     KEYS_PER_BANK,
+    RUNNING_BREATH_SPEED,
 )
 
 REPO_ROOT = Path(__file__).parent.parent
@@ -34,8 +36,11 @@ LINK_DOWN = ScenarioFrame(color="#FF6D00", effect="shallow-breath", brightness=1
 EMPTY = ScenarioFrame(
     color="#FFFFFF", effect="shallow-breath", brightness=EMPTY_BRIGHTNESS, speed=BREATH_SPEED
 )
+FACTORY_WHITE = ScenarioFrame(color="#FFFFFF", effect="solid", brightness=1.0, speed=0.0)
 IDLE_WHITE = ScenarioFrame(color="#FFFFFF", effect="solid", brightness=1.0, speed=0.0)
-RUNNING_BLUE = ScenarioFrame(color="#304FFE", effect="solid", brightness=1.0, speed=0.0)
+RUNNING_BLUE = ScenarioFrame(
+    color="#304FFE", effect="shallow-breath", brightness=1.0, speed=RUNNING_BREATH_SPEED
+)
 COMPLETED_GREEN = ScenarioFrame(color="#00FF4C", effect="solid", brightness=1.0, speed=0.0)
 FAILED_RED = ScenarioFrame(color="#FF0033", effect="solid", brightness=1.0, speed=0.0)
 CANCELLED_AMBER = ScenarioFrame(color="#FF6D00", effect="solid", brightness=1.0, speed=0.0)
@@ -57,7 +62,7 @@ def key0_frames() -> list[ScenarioFrame]:
 
 
 def test_document_is_versioned_and_bounded() -> None:
-    assert DOCUMENT.schema_id == SCHEMA_ID == "ghost-deck-demo/1"
+    assert DOCUMENT.schema_id == SCHEMA_ID == "ghost-deck-demo/2"
     assert DOCUMENT.protocol_version == PROTOCOL_VERSION
     assert DOCUMENT.device == "Codex Micro"
     assert DOCUMENT.title == "Ghost Deck demo"
@@ -76,16 +81,23 @@ def test_document_is_versioned_and_bounded() -> None:
 # -- exact real LedFrame transitions ---------------------------------------------------
 
 
-def test_timeline_opens_disconnected_all_amber_breath() -> None:
+def test_timeline_opens_standby_all_factory_white() -> None:
     step = step_at(0)
-    assert not step.connected
+    assert step.link_state is LinkState.STANDBY
+    assert step.revision is None
+    assert [key.frame for key in step.banks[0].keys] == [FACTORY_WHITE] * KEYS_PER_BANK
+
+
+def test_explicit_startup_link_down_is_all_amber_breath() -> None:
+    step = step_at(1200)
+    assert step.link_state is LinkState.DOWN
     assert step.revision is None
     assert [key.frame for key in step.banks[0].keys] == [LINK_DOWN] * KEYS_PER_BANK
 
 
 def test_connected_empty_board_is_very_dim_breathing_white() -> None:
     step = step_at(2400)
-    assert step.connected
+    assert step.link_state is LinkState.LIVE
     assert [key.frame for key in step.banks[0].keys] == [EMPTY] * KEYS_PER_BANK
 
 
@@ -96,8 +108,12 @@ def test_first_dispatch_lands_idle_white_on_slot_one() -> None:
     assert [key.frame for key in step.banks[0].keys[1:]] == [EMPTY] * (KEYS_PER_BANK - 1)
 
 
-def test_running_turns_slot_one_blue() -> None:
-    assert step_at(6800).banks[0].keys[0].frame == RUNNING_BLUE
+def test_running_turns_slot_one_pulsing_blue() -> None:
+    frame = step_at(6800).banks[0].keys[0].frame
+    assert frame == RUNNING_BLUE
+    assert frame.effect == "shallow-breath"
+    assert frame.speed == RUNNING_BREATH_SPEED == 0.4
+    assert frame.brightness == FULL_BRIGHTNESS
 
 
 def test_outcome_hues_are_exact() -> None:
@@ -115,7 +131,7 @@ def test_acknowledged_terminal_dims_to_the_grace_look() -> None:
 
 def test_network_loss_overrides_everything_with_amber_breath() -> None:
     step = step_at(26200)
-    assert not step.connected
+    assert step.link_state is LinkState.DOWN
     assert step.revision is None
     for bank in step.banks:
         assert [key.frame for key in bank.keys] == [LINK_DOWN] * KEYS_PER_BANK
@@ -123,7 +139,7 @@ def test_network_loss_overrides_everything_with_amber_breath() -> None:
 
 def test_reconnect_restores_the_full_latest_board() -> None:
     step = step_at(28000)
-    assert step.connected
+    assert step.link_state is LinkState.LIVE
     frames = [key.frame for key in step.banks[0].keys]
     assert frames[0] == ACKED_GREEN
     assert frames[1] == FAILED_RED
@@ -190,9 +206,19 @@ def test_user_facing_bank_names_are_one_based() -> None:
 def test_final_step_states_the_restored_proof() -> None:
     final = DOCUMENT.steps[-1]
     assert final.caption == "Reconnected \u00b7 Bank 1 restored \u00b7 revision 10"
-    assert final.connected
+    assert final.link_state is LinkState.LIVE
     assert final.revision == 10
     assert final.bank == 0
+
+
+def test_link_state_is_never_claimed_live_without_a_snapshot() -> None:
+    # Honesty invariant: `standby` and `down` never carry a revision, and a
+    # `live` step always does — factory white is never a faked live render.
+    for step in DOCUMENT.steps:
+        if step.link_state is LinkState.LIVE:
+            assert step.revision is not None, step.caption
+        else:
+            assert step.revision is None, step.caption
 
 
 def test_single_bank_until_slot_seven_exists() -> None:
@@ -243,8 +269,9 @@ def test_scripted_press_logs_deep_link_and_ack_intent() -> None:
     assert ack == "key 1 (slot 1): ack intent uid=demo-uid-01 [simulated]"
 
 
-def test_press_scripts_cover_empty_and_feed_down_keys() -> None:
-    assert step_at(0).banks[0].keys[0].press_lines == ("key 1: press ignored - feed down",)
+def test_press_scripts_cover_standby_empty_and_feed_down_keys() -> None:
+    assert step_at(0).banks[0].keys[0].press_lines == ("key 1: press ignored - deck standby",)
+    assert step_at(1200).banks[0].keys[0].press_lines == ("key 1: press ignored - feed down",)
     assert step_at(2400).banks[0].keys[3].press_lines == ("key 4 (slot 4): empty - no action",)
     # An occupied non-terminal key navigates but never acks.
     running = step_at(6800).banks[0].keys[0].press_lines

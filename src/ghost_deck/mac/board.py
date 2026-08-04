@@ -13,7 +13,7 @@ Board state                     Frame
 ==============================  ============================================
 empty slot                      white ``shallow-breath``, very dim
 assigned idle                   solid white, full brightness
-running                         solid ``#304FFE`` blue
+running                         ``#304FFE`` blue ``shallow-breath``, full
 completed, unread               solid ``#00FF4C`` green
 failed/timeout, unread          solid ``#FF0033`` red
 cancelled, unread               solid ``#FF6D00`` amber
@@ -29,7 +29,9 @@ Brightness choices, documented per the design brief: empty slots breathe at
 ``0.10`` — bright enough to read as "this key exists", conservative enough
 not to compete with assigned slots. Acknowledged terminal slots dim to
 ``0.25`` of their hue so read-but-not-yet-released outcomes stay glanceable
-without shouting.
+without shouting. Running slots breathe at full brightness with the vendor's
+selected-thread cadence (``0.4``) so an in-flight session reads as visibly
+active, clearly distinct from the calmer empty/link-down breath (``0.25``).
 
 Banks are client-local views over the 1-based global slot space, six slots
 per bank: bank 0 shows slots 1–6, bank 1 shows slots 7–12, and so on. Global
@@ -64,9 +66,11 @@ FULL_BRIGHTNESS = 1.0
 EMPTY_BRIGHTNESS = 0.10
 #: Acknowledged terminal sessions during the release grace window.
 ACKED_BRIGHTNESS = 0.25
-#: One shared breath cadence so empty keys and the link-down overlay stay
-#: visually calm (the vendor's selected-thread breath runs at 0.4).
+#: One shared calm breath cadence for empty keys and the link-down overlay.
 BREATH_SPEED = 0.25
+#: Running sessions breathe at the vendor's own selected-thread cadence (0.4)
+#: so an in-flight session pulses visibly faster than the calm 0.25 breath.
+RUNNING_BREATH_SPEED = 0.4
 
 
 class LedEffect(StrEnum):
@@ -126,9 +130,9 @@ def slot_frame(view: SlotView) -> LedFrame:
     if view.status is DeckStatus.RUNNING:
         return LedFrame(
             color=COLOR_RUNNING,
-            effect=LedEffect.SOLID,
+            effect=LedEffect.SHALLOW_BREATH,
             brightness=FULL_BRIGHTNESS,
-            speed=0.0,
+            speed=RUNNING_BREATH_SPEED,
         )
     if is_terminal(view.status):
         return LedFrame(

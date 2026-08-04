@@ -100,7 +100,14 @@ def test_ready_duration_and_deterministic_seek(browser: Any) -> None:
 def test_colors_and_effects_track_the_real_renderer(browser: Any) -> None:
     page, _ = new_page(browser, url=DEMO_URL + "?export=1")
 
-    seek(page, 1200)  # link down: synchronized amber breath
+    seek(page, 0)  # standby: Ghost Deck not in control, all factory white
+    for key in range(6):
+        data = key_data(page, key)
+        assert (data["color"], data["effect"], data["lum"]) == ("#FFFFFF", "solid", "1.0000")
+    assert page.inner_text("#link-text") == "standby"
+    assert page.inner_text("#revision-text") == "\u2014"
+
+    seek(page, 1200)  # explicit startup link down: synchronized amber breath
     for key in range(6):
         data = key_data(page, key)
         assert data["color"] == "#FF6D00"
@@ -120,8 +127,12 @@ def test_colors_and_effects_track_the_real_renderer(browser: Any) -> None:
     data = key_data(page, 0)
     assert (data["color"], data["effect"], data["lum"]) == ("#FFFFFF", "solid", "1.0000")
 
-    seek(page, 7000)  # running blue
-    assert key_data(page, 0)["color"] == "#304FFE"
+    seek(page, 7000)  # running: blue shallow-breath, visibly pulsing
+    data = key_data(page, 0)
+    assert (data["color"], data["effect"]) == ("#304FFE", "shallow-breath")
+    pulse_first = data["lum"]
+    seek(page, 7600)  # the running breath phase advances between timestamps
+    assert key_data(page, 0)["lum"] != pulse_first
 
     seek(page, 17000)  # outcomes: green / red / amber, all unread
     assert [key_data(page, k)["color"] for k in range(3)] == ["#00FF4C", "#FF0033", "#FF6D00"]
@@ -187,6 +198,10 @@ def test_key_click_logs_simulated_deep_link(browser: Any) -> None:
     seek(page, 1200)  # feed down: presses are logged no-ops
     page.click(".agent-key[data-key='2']")
     assert "key 3: press ignored - feed down" in page.inner_text("#log")
+
+    seek(page, 0)  # standby: the deck is not in control, presses do nothing
+    page.click(".agent-key[data-key='4']")
+    assert "key 5: press ignored - deck standby" in page.inner_text("#log")
     page.context.close()
 
 

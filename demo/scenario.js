@@ -27,8 +27,8 @@ window.GHOST_DECK_SCENARIO = {
       "frame": {
         "brightness": 1.0,
         "color": "#304FFE",
-        "effect": "solid",
-        "speed": 0.0
+        "effect": "shallow-breath",
+        "speed": 0.4
       },
       "label": "running"
     },
@@ -71,10 +71,109 @@ window.GHOST_DECK_SCENARIO = {
   ],
   "legend_note": "acknowledged terminal dims to 25% brightness",
   "protocol_version": 1,
-  "schema": "ghost-deck-demo/1",
+  "schema": "ghost-deck-demo/2",
   "steps": [
     {
       "at_ms": 0,
+      "bank": 0,
+      "banks": [
+        {
+          "display": "Bank 1 \u00b7 Agents 1\u20136",
+          "index": 0,
+          "keys": [
+            {
+              "frame": {
+                "brightness": 1.0,
+                "color": "#FFFFFF",
+                "effect": "solid",
+                "speed": 0.0
+              },
+              "occupied": false,
+              "press_lines": [
+                "key 1: press ignored - deck standby"
+              ],
+              "slot": 1
+            },
+            {
+              "frame": {
+                "brightness": 1.0,
+                "color": "#FFFFFF",
+                "effect": "solid",
+                "speed": 0.0
+              },
+              "occupied": false,
+              "press_lines": [
+                "key 2: press ignored - deck standby"
+              ],
+              "slot": 2
+            },
+            {
+              "frame": {
+                "brightness": 1.0,
+                "color": "#FFFFFF",
+                "effect": "solid",
+                "speed": 0.0
+              },
+              "occupied": false,
+              "press_lines": [
+                "key 3: press ignored - deck standby"
+              ],
+              "slot": 3
+            },
+            {
+              "frame": {
+                "brightness": 1.0,
+                "color": "#FFFFFF",
+                "effect": "solid",
+                "speed": 0.0
+              },
+              "occupied": false,
+              "press_lines": [
+                "key 4: press ignored - deck standby"
+              ],
+              "slot": 4
+            },
+            {
+              "frame": {
+                "brightness": 1.0,
+                "color": "#FFFFFF",
+                "effect": "solid",
+                "speed": 0.0
+              },
+              "occupied": false,
+              "press_lines": [
+                "key 5: press ignored - deck standby"
+              ],
+              "slot": 5
+            },
+            {
+              "frame": {
+                "brightness": 1.0,
+                "color": "#FFFFFF",
+                "effect": "solid",
+                "speed": 0.0
+              },
+              "occupied": false,
+              "press_lines": [
+                "key 6: press ignored - deck standby"
+              ],
+              "slot": 6
+            }
+          ],
+          "label": "Agents 1-6"
+        }
+      ],
+      "caption": "Standby \u00b7 Ghost Deck not in control \u00b7 factory white",
+      "dial": null,
+      "events": [
+        "pad: factory idle - deck standby"
+      ],
+      "link_state": "standby",
+      "pressed_key": null,
+      "revision": null
+    },
+    {
+      "at_ms": 1200,
       "bank": 0,
       "banks": [
         {
@@ -163,13 +262,13 @@ window.GHOST_DECK_SCENARIO = {
           "label": "Agents 1-6"
         }
       ],
-      "caption": "Ghost Deck starting \u00b7 server link down",
-      "connected": false,
+      "caption": "Client starting \u00b7 server link down",
       "dial": null,
       "events": [
         "mac client starting on Bank 1 \u00b7 Agents 1\u20136",
-        "feed: connecting"
+        "feed: connect failed - retrying"
       ],
+      "link_state": "down",
       "pressed_key": null,
       "revision": null
     },
@@ -264,12 +363,12 @@ window.GHOST_DECK_SCENARIO = {
         }
       ],
       "caption": "Connected \u00b7 no sessions yet",
-      "connected": true,
       "dial": null,
       "events": [
         "feed: live revision=1",
         "board: no active sessions"
       ],
+      "link_state": "live",
       "pressed_key": null,
       "revision": 1
     },
@@ -364,11 +463,11 @@ window.GHOST_DECK_SCENARIO = {
         }
       ],
       "caption": "Dispatch lands on sticky slot 1 \u00b7 idle",
-      "connected": true,
       "dial": null,
       "events": [
         "dispatch: sim-repo-01 -> slot 1"
       ],
+      "link_state": "live",
       "pressed_key": null,
       "revision": 2
     },
@@ -384,8 +483,8 @@ window.GHOST_DECK_SCENARIO = {
               "frame": {
                 "brightness": 1.0,
                 "color": "#304FFE",
-                "effect": "solid",
-                "speed": 0.0
+                "effect": "shallow-breath",
+                "speed": 0.4
               },
               "occupied": true,
               "press_lines": [
@@ -463,11 +562,11 @@ window.GHOST_DECK_SCENARIO = {
         }
       ],
       "caption": "Slot 1 running",
-      "connected": true,
       "dial": null,
       "events": [
         "status: slot 1 running"
       ],
+      "link_state": "live",
       "pressed_key": null,
       "revision": 3
     },
@@ -483,8 +582,8 @@ window.GHOST_DECK_SCENARIO = {
               "frame": {
                 "brightness": 1.0,
                 "color": "#304FFE",
-                "effect": "solid",
-                "speed": 0.0
+                "effect": "shallow-breath",
+                "speed": 0.4
               },
               "occupied": true,
               "press_lines": [
@@ -496,8 +595,8 @@ window.GHOST_DECK_SCENARIO = {
               "frame": {
                 "brightness": 1.0,
                 "color": "#304FFE",
-                "effect": "solid",
-                "speed": 0.0
+                "effect": "shallow-breath",
+                "speed": 0.4
               },
               "occupied": true,
               "press_lines": [
@@ -562,11 +661,11 @@ window.GHOST_DECK_SCENARIO = {
         }
       ],
       "caption": "Second session fills slot 2 \u00b7 slot 1 never shifts",
-      "connected": true,
       "dial": null,
       "events": [
         "dispatch: sim-repo-02 -> slot 2"
       ],
+      "link_state": "live",
       "pressed_key": null,
       "revision": 4
     },
@@ -582,8 +681,8 @@ window.GHOST_DECK_SCENARIO = {
               "frame": {
                 "brightness": 1.0,
                 "color": "#304FFE",
-                "effect": "solid",
-                "speed": 0.0
+                "effect": "shallow-breath",
+                "speed": 0.4
               },
               "occupied": true,
               "press_lines": [
@@ -595,8 +694,8 @@ window.GHOST_DECK_SCENARIO = {
               "frame": {
                 "brightness": 1.0,
                 "color": "#304FFE",
-                "effect": "solid",
-                "speed": 0.0
+                "effect": "shallow-breath",
+                "speed": 0.4
               },
               "occupied": true,
               "press_lines": [
@@ -608,8 +707,8 @@ window.GHOST_DECK_SCENARIO = {
               "frame": {
                 "brightness": 1.0,
                 "color": "#304FFE",
-                "effect": "solid",
-                "speed": 0.0
+                "effect": "shallow-breath",
+                "speed": 0.4
               },
               "occupied": true,
               "press_lines": [
@@ -661,11 +760,11 @@ window.GHOST_DECK_SCENARIO = {
         }
       ],
       "caption": "Third session fills slot 3",
-      "connected": true,
       "dial": null,
       "events": [
         "dispatch: sim-repo-03 -> slot 3"
       ],
+      "link_state": "live",
       "pressed_key": null,
       "revision": 5
     },
@@ -695,8 +794,8 @@ window.GHOST_DECK_SCENARIO = {
               "frame": {
                 "brightness": 1.0,
                 "color": "#304FFE",
-                "effect": "solid",
-                "speed": 0.0
+                "effect": "shallow-breath",
+                "speed": 0.4
               },
               "occupied": true,
               "press_lines": [
@@ -708,8 +807,8 @@ window.GHOST_DECK_SCENARIO = {
               "frame": {
                 "brightness": 1.0,
                 "color": "#304FFE",
-                "effect": "solid",
-                "speed": 0.0
+                "effect": "shallow-breath",
+                "speed": 0.4
               },
               "occupied": true,
               "press_lines": [
@@ -761,11 +860,11 @@ window.GHOST_DECK_SCENARIO = {
         }
       ],
       "caption": "Slot 1 completed \u00b7 unread",
-      "connected": true,
       "dial": null,
       "events": [
         "status: slot 1 completed (unread)"
       ],
+      "link_state": "live",
       "pressed_key": null,
       "revision": 6
     },
@@ -809,8 +908,8 @@ window.GHOST_DECK_SCENARIO = {
               "frame": {
                 "brightness": 1.0,
                 "color": "#304FFE",
-                "effect": "solid",
-                "speed": 0.0
+                "effect": "shallow-breath",
+                "speed": 0.4
               },
               "occupied": true,
               "press_lines": [
@@ -862,11 +961,11 @@ window.GHOST_DECK_SCENARIO = {
         }
       ],
       "caption": "Slot 2 failed \u00b7 unread",
-      "connected": true,
       "dial": null,
       "events": [
         "status: slot 2 failed (unread)"
       ],
+      "link_state": "live",
       "pressed_key": null,
       "revision": 7
     },
@@ -964,11 +1063,11 @@ window.GHOST_DECK_SCENARIO = {
         }
       ],
       "caption": "Slot 3 cancelled \u00b7 unread",
-      "connected": true,
       "dial": null,
       "events": [
         "status: slot 3 cancelled (unread)"
       ],
+      "link_state": "live",
       "pressed_key": null,
       "revision": 8
     },
@@ -1066,12 +1165,12 @@ window.GHOST_DECK_SCENARIO = {
         }
       ],
       "caption": "Key 1 pressed \u00b7 deep link and ack \u00b7 simulated only",
-      "connected": true,
       "dial": null,
       "events": [
         "key 1 (slot 1): deep link cursor://anysphere.cursor-deeplink/background-agent?bcId=bc-00000000-0000-4000-8000-000000000001 [simulated]",
         "key 1 (slot 1): ack intent uid=demo-uid-01 [simulated]"
       ],
+      "link_state": "live",
       "pressed_key": 0,
       "revision": 8
     },
@@ -1168,11 +1267,11 @@ window.GHOST_DECK_SCENARIO = {
         }
       ],
       "caption": "Slot 1 acknowledged \u00b7 dims to the grace look",
-      "connected": true,
       "dial": null,
       "events": [
         "status: slot 1 acknowledged - dimmed"
       ],
+      "link_state": "live",
       "pressed_key": null,
       "revision": 9
     },
@@ -1229,8 +1328,8 @@ window.GHOST_DECK_SCENARIO = {
               "frame": {
                 "brightness": 1.0,
                 "color": "#304FFE",
-                "effect": "solid",
-                "speed": 0.0
+                "effect": "shallow-breath",
+                "speed": 0.4
               },
               "occupied": true,
               "press_lines": [
@@ -1242,8 +1341,8 @@ window.GHOST_DECK_SCENARIO = {
               "frame": {
                 "brightness": 1.0,
                 "color": "#304FFE",
-                "effect": "solid",
-                "speed": 0.0
+                "effect": "shallow-breath",
+                "speed": 0.4
               },
               "occupied": true,
               "press_lines": [
@@ -1275,8 +1374,8 @@ window.GHOST_DECK_SCENARIO = {
               "frame": {
                 "brightness": 1.0,
                 "color": "#304FFE",
-                "effect": "solid",
-                "speed": 0.0
+                "effect": "shallow-breath",
+                "speed": 0.4
               },
               "occupied": true,
               "press_lines": [
@@ -1354,7 +1453,6 @@ window.GHOST_DECK_SCENARIO = {
         }
       ],
       "caption": "Seven sessions \u00b7 a second bank exists",
-      "connected": true,
       "dial": null,
       "events": [
         "dispatch: sim-repo-04 -> slot 4",
@@ -1362,6 +1460,7 @@ window.GHOST_DECK_SCENARIO = {
         "dispatch: sim-repo-06 -> slot 6",
         "dispatch: sim-repo-07 -> slot 7"
       ],
+      "link_state": "live",
       "pressed_key": null,
       "revision": 10
     },
@@ -1418,8 +1517,8 @@ window.GHOST_DECK_SCENARIO = {
               "frame": {
                 "brightness": 1.0,
                 "color": "#304FFE",
-                "effect": "solid",
-                "speed": 0.0
+                "effect": "shallow-breath",
+                "speed": 0.4
               },
               "occupied": true,
               "press_lines": [
@@ -1431,8 +1530,8 @@ window.GHOST_DECK_SCENARIO = {
               "frame": {
                 "brightness": 1.0,
                 "color": "#304FFE",
-                "effect": "solid",
-                "speed": 0.0
+                "effect": "shallow-breath",
+                "speed": 0.4
               },
               "occupied": true,
               "press_lines": [
@@ -1464,8 +1563,8 @@ window.GHOST_DECK_SCENARIO = {
               "frame": {
                 "brightness": 1.0,
                 "color": "#304FFE",
-                "effect": "solid",
-                "speed": 0.0
+                "effect": "shallow-breath",
+                "speed": 0.4
               },
               "occupied": true,
               "press_lines": [
@@ -1543,11 +1642,11 @@ window.GHOST_DECK_SCENARIO = {
         }
       ],
       "caption": "Dial clockwise \u00b7 Bank 2 \u00b7 Agents 7\u201312",
-      "connected": true,
       "dial": "cw",
       "events": [
         "dial: Bank 2 \u00b7 Agents 7\u201312"
       ],
+      "link_state": "live",
       "pressed_key": null,
       "revision": 10
     },
@@ -1604,8 +1703,8 @@ window.GHOST_DECK_SCENARIO = {
               "frame": {
                 "brightness": 1.0,
                 "color": "#304FFE",
-                "effect": "solid",
-                "speed": 0.0
+                "effect": "shallow-breath",
+                "speed": 0.4
               },
               "occupied": true,
               "press_lines": [
@@ -1617,8 +1716,8 @@ window.GHOST_DECK_SCENARIO = {
               "frame": {
                 "brightness": 1.0,
                 "color": "#304FFE",
-                "effect": "solid",
-                "speed": 0.0
+                "effect": "shallow-breath",
+                "speed": 0.4
               },
               "occupied": true,
               "press_lines": [
@@ -1650,8 +1749,8 @@ window.GHOST_DECK_SCENARIO = {
               "frame": {
                 "brightness": 1.0,
                 "color": "#304FFE",
-                "effect": "solid",
-                "speed": 0.0
+                "effect": "shallow-breath",
+                "speed": 0.4
               },
               "occupied": true,
               "press_lines": [
@@ -1729,11 +1828,11 @@ window.GHOST_DECK_SCENARIO = {
         }
       ],
       "caption": "Dial press \u00b7 back to Bank 1 \u00b7 Agents 1\u20136",
-      "connected": true,
       "dial": "press",
       "events": [
         "dial: press -> Bank 1 \u00b7 Agents 1\u20136"
       ],
+      "link_state": "live",
       "pressed_key": null,
       "revision": 10
     },
@@ -1913,12 +2012,12 @@ window.GHOST_DECK_SCENARIO = {
         }
       ],
       "caption": "Network loss \u00b7 the whole board breathes amber",
-      "connected": false,
       "dial": null,
       "events": [
         "feed: stream lost - retrying",
         "board: link-down overlay"
       ],
+      "link_state": "down",
       "pressed_key": null,
       "revision": null
     },
@@ -1975,8 +2074,8 @@ window.GHOST_DECK_SCENARIO = {
               "frame": {
                 "brightness": 1.0,
                 "color": "#304FFE",
-                "effect": "solid",
-                "speed": 0.0
+                "effect": "shallow-breath",
+                "speed": 0.4
               },
               "occupied": true,
               "press_lines": [
@@ -1988,8 +2087,8 @@ window.GHOST_DECK_SCENARIO = {
               "frame": {
                 "brightness": 1.0,
                 "color": "#304FFE",
-                "effect": "solid",
-                "speed": 0.0
+                "effect": "shallow-breath",
+                "speed": 0.4
               },
               "occupied": true,
               "press_lines": [
@@ -2021,8 +2120,8 @@ window.GHOST_DECK_SCENARIO = {
               "frame": {
                 "brightness": 1.0,
                 "color": "#304FFE",
-                "effect": "solid",
-                "speed": 0.0
+                "effect": "shallow-breath",
+                "speed": 0.4
               },
               "occupied": true,
               "press_lines": [
@@ -2100,12 +2199,12 @@ window.GHOST_DECK_SCENARIO = {
         }
       ],
       "caption": "Reconnected \u00b7 Bank 1 restored \u00b7 revision 10",
-      "connected": true,
       "dial": null,
       "events": [
         "feed: live revision=10",
         "board: current snapshot rendered"
       ],
+      "link_state": "live",
       "pressed_key": null,
       "revision": 10
     }

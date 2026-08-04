@@ -1,12 +1,17 @@
 """Typed, deterministic demo scenario built through the real renderer.
 
-The scenario is a scripted timeline of board states. Each step carries the
-six :class:`~ghost_deck.mac.board.LedFrame` values for *every* bank that
-exists at that moment, already resolved by the real
+The scenario is a scripted timeline of board states. Each step carries an
+explicit :class:`LinkState` (``standby``/``down``/``live``) and the six
+:class:`~ghost_deck.mac.board.LedFrame` values for *every* bank that exists
+at that moment. All runtime board states are resolved by the real
 :func:`~ghost_deck.mac.board.render_board` over real
-:class:`~ghost_deck.snapshot.Snapshot` models. Key-press log lines are also
-pre-resolved here with the real deep-link and acknowledgement helpers, so the
-browser page contains zero status/colour/bank policy — it only displays.
+:class:`~ghost_deck.snapshot.Snapshot` models; the one pre-control
+``standby`` beat carries the renderer's own
+:data:`~ghost_deck.mac.board.FACTORY_WHITE_FRAME` constant, because before
+Ghost Deck takes control there is no runtime board state to render.
+Key-press log lines are also pre-resolved here with the real deep-link and
+acknowledgement helpers, so the browser page contains zero
+status/colour/bank policy — it only displays.
 
 Determinism: no clock, no randomness. ``generated_at`` values derive from a
 fixed synthetic epoch, sessions carry obviously synthetic identifiers
@@ -14,7 +19,7 @@ fixed synthetic epoch, sessions carry obviously synthetic identifiers
 ``example.invalid`` repository URLs), and the serialized bytes of two
 consecutive generations are identical.
 
-The document is versioned (``ghost-deck-demo/1``) and safe by construction:
+The document is versioned (``ghost-deck-demo/2``) and safe by construction:
 no prompts, tokens, e-mail addresses, local paths, or real session/run ids
 can appear, which the committed privacy-scan test asserts.
 """
@@ -25,6 +30,7 @@ import argparse
 import json
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from enum import StrEnum
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -35,6 +41,7 @@ from ..mac.actions import cursor_deep_link, is_valid_bcid
 from ..mac.board import (
     ACKED_BRIGHTNESS,
     EMPTY_FRAME,
+    FACTORY_WHITE_FRAME,
     KEYS_PER_BANK,
     LINK_DOWN_FRAME,
     LedFrame,
@@ -48,7 +55,8 @@ from ..mac.board import (
 from ..snapshot import SlotView, Snapshot, SnapshotHealth, repo_display_name
 
 #: Version tag of the scenario document schema the demo page consumes.
-SCHEMA_ID = "ghost-deck-demo/1"
+#: ``/2`` replaced the boolean ``connected`` with the explicit ``link_state``.
+SCHEMA_ID = "ghost-deck-demo/2"
 
 #: Fixed synthetic epoch for every timestamp in the scenario. Deliberately a
 #: round, obviously artificial value — nothing here is a real observation.
@@ -65,6 +73,20 @@ BANK_TWO_LANDMARK_MS = 23_200
 
 
 # -- resolved document models ---------------------------------------------------
+
+
+class LinkState(StrEnum):
+    """The honest link state of one timeline step.
+
+    ``standby`` is the pre-control state: Ghost Deck has not taken over the
+    pad yet, so the keys wear their factory look. It is never conflated with
+    ``live`` — a live link always carries a real rendered snapshot — nor with
+    ``down``, which is an *explicit* feed failure after the client is active.
+    """
+
+    STANDBY = "standby"
+    DOWN = "down"
+    LIVE = "live"
 
 
 class ScenarioFrame(BaseModel):
@@ -117,7 +139,7 @@ class ScenarioStep(BaseModel):
 
     at_ms: int
     caption: str
-    connected: bool
+    link_state: LinkState
     revision: int | None
     bank: int
     dial: str | None
@@ -210,7 +232,7 @@ def _frame_payload(frame: LedFrame) -> ScenarioFrame:
 
 
 def _press_lines(
-    snapshot: Snapshot | None, connected: bool, bank: int, key_index: int
+    snapshot: Snapshot | None, link_state: LinkState, bank: int, key_index: int
 ) -> tuple[str, ...]:
     """The exact log lines a press of this key produces, pre-resolved.
 
@@ -220,7 +242,9 @@ def _press_lines(
     the intent — it never opens Cursor.
     """
     key_no = key_index + 1
-    if not connected:
+    if link_state is LinkState.STANDBY:
+        return (f"key {key_no}: press ignored - deck standby",)
+    if link_state is LinkState.DOWN:
         return (f"key {key_no}: press ignored - feed down",)
     slot = bank_slot(bank, key_index)
     view = slot_view_at(snapshot, slot)
@@ -246,17 +270,34 @@ def bank_display(bank: int) -> str:
     return f"Bank {bank + 1} \u00b7 {agents_range}"
 
 
-def _banks(snapshot: Snapshot | None, connected: bool) -> tuple[ScenarioBank, ...]:
-    """Every existing bank, fully rendered by the real board renderer."""
+def _banks(snapshot: Snapshot | None, link_state: LinkState) -> tuple[ScenarioBank, ...]:
+    """Every existing bank, fully rendered by the real board renderer.
+
+    Standby is the one deliberate exception: before Ghost Deck has taken
+    control there is no runtime board state to render, so the six keys carry
+    the renderer's own :data:`FACTORY_WHITE_FRAME` constant — never a
+    ``live`` render faked just to obtain white frames.
+    """
+    if link_state is LinkState.STANDBY:
+        keys = tuple(
+            ScenarioKey(
+                slot=bank_slot(0, key),
+                occupied=False,
+                frame=_frame_payload(FACTORY_WHITE_FRAME),
+                press_lines=_press_lines(None, link_state, 0, key),
+            )
+            for key in range(KEYS_PER_BANK)
+        )
+        return (ScenarioBank(index=0, label=bank_label(0), display=bank_display(0), keys=keys),)
     banks = []
     for bank in range(bank_count(snapshot)):
-        frames = render_board(snapshot, bank, connected)
+        frames = render_board(snapshot, bank, link_state is LinkState.LIVE)
         keys = tuple(
             ScenarioKey(
                 slot=bank_slot(bank, key),
                 occupied=slot_view_at(snapshot, bank_slot(bank, key)) is not None,
                 frame=_frame_payload(frames[key]),
-                press_lines=_press_lines(snapshot, connected, bank, key),
+                press_lines=_press_lines(snapshot, link_state, bank, key),
             )
             for key in range(KEYS_PER_BANK)
         )
@@ -324,7 +365,7 @@ class _Timeline:
         at_ms: int,
         caption: str,
         *,
-        connected: bool,
+        link_state: LinkState,
         bank: int = 0,
         dial: str | None = None,
         pressed_key: int | None = None,
@@ -336,18 +377,22 @@ class _Timeline:
         snapshot = _snapshot(self._revision, at_ms, self._sessions) if self._revision else None
         extra: list[str] = []
         if pressed_key is not None:
-            extra.extend(_press_lines(snapshot, connected, bank, pressed_key))
+            extra.extend(_press_lines(snapshot, link_state, bank, pressed_key))
         self._steps.append(
             ScenarioStep(
                 at_ms=at_ms,
                 caption=caption,
-                connected=connected,
-                revision=self._revision if connected and snapshot is not None else None,
+                link_state=link_state,
+                revision=(
+                    self._revision
+                    if link_state is LinkState.LIVE and snapshot is not None
+                    else None
+                ),
                 bank=bank,
                 dial=dial,
                 pressed_key=pressed_key,
                 events=tuple(events) + tuple(extra),
-                banks=_banks(snapshot, connected),
+                banks=_banks(snapshot, link_state),
             )
         )
 
@@ -361,14 +406,23 @@ def build_scenario() -> ScenarioDocument:
 
     t.step(
         0,
-        "Ghost Deck starting \u00b7 server link down",
-        connected=False,
-        events=(f"mac client starting on {bank_display(0)}", "feed: connecting"),
+        "Standby \u00b7 Ghost Deck not in control \u00b7 factory white",
+        link_state=LinkState.STANDBY,
+        events=("pad: factory idle - deck standby",),
+    )
+    t.step(
+        1200,
+        "Client starting \u00b7 server link down",
+        link_state=LinkState.DOWN,
+        events=(
+            f"mac client starting on {bank_display(0)}",
+            "feed: connect failed - retrying",
+        ),
     )
     t.step(
         2400,
         "Connected \u00b7 no sessions yet",
-        connected=True,
+        link_state=LinkState.LIVE,
         bump_revision=True,
         events=("feed: live revision=1", "board: no active sessions"),
     )
@@ -377,7 +431,7 @@ def build_scenario() -> ScenarioDocument:
     t.step(
         4800,
         "Dispatch lands on sticky slot 1 \u00b7 idle",
-        connected=True,
+        link_state=LinkState.LIVE,
         bump_revision=True,
         events=(f"dispatch: sim-repo-{first.number:02d} -> slot {first.slot}",),
     )
@@ -385,7 +439,7 @@ def build_scenario() -> ScenarioDocument:
     t.step(
         6800,
         "Slot 1 running",
-        connected=True,
+        link_state=LinkState.LIVE,
         bump_revision=True,
         events=("status: slot 1 running",),
     )
@@ -394,7 +448,7 @@ def build_scenario() -> ScenarioDocument:
     t.step(
         8800,
         "Second session fills slot 2 \u00b7 slot 1 never shifts",
-        connected=True,
+        link_state=LinkState.LIVE,
         bump_revision=True,
         events=(f"dispatch: sim-repo-{second.number:02d} -> slot {second.slot}",),
     )
@@ -402,7 +456,7 @@ def build_scenario() -> ScenarioDocument:
     t.step(
         10600,
         "Third session fills slot 3",
-        connected=True,
+        link_state=LinkState.LIVE,
         bump_revision=True,
         events=(f"dispatch: sim-repo-{third.number:02d} -> slot {third.slot}",),
     )
@@ -411,7 +465,7 @@ def build_scenario() -> ScenarioDocument:
     t.step(
         12400,
         "Slot 1 completed \u00b7 unread",
-        connected=True,
+        link_state=LinkState.LIVE,
         bump_revision=True,
         events=("status: slot 1 completed (unread)",),
     )
@@ -419,7 +473,7 @@ def build_scenario() -> ScenarioDocument:
     t.step(
         14200,
         "Slot 2 failed \u00b7 unread",
-        connected=True,
+        link_state=LinkState.LIVE,
         bump_revision=True,
         events=("status: slot 2 failed (unread)",),
     )
@@ -427,7 +481,7 @@ def build_scenario() -> ScenarioDocument:
     t.step(
         16000,
         "Slot 3 cancelled \u00b7 unread",
-        connected=True,
+        link_state=LinkState.LIVE,
         bump_revision=True,
         events=("status: slot 3 cancelled (unread)",),
     )
@@ -435,14 +489,14 @@ def build_scenario() -> ScenarioDocument:
     t.step(
         17600,
         "Key 1 pressed \u00b7 deep link and ack \u00b7 simulated only",
-        connected=True,
+        link_state=LinkState.LIVE,
         pressed_key=0,
     )
     t.transition(1, DeckStatus.COMPLETED, unread=False)
     t.step(
         19200,
         "Slot 1 acknowledged \u00b7 dims to the grace look",
-        connected=True,
+        link_state=LinkState.LIVE,
         bump_revision=True,
         events=("status: slot 1 acknowledged - dimmed",),
     )
@@ -452,7 +506,7 @@ def build_scenario() -> ScenarioDocument:
     t.step(
         20800,
         "Seven sessions \u00b7 a second bank exists",
-        connected=True,
+        link_state=LinkState.LIVE,
         bump_revision=True,
         events=(
             "dispatch: sim-repo-04 -> slot 4",
@@ -464,7 +518,7 @@ def build_scenario() -> ScenarioDocument:
     t.step(
         22600,
         f"Dial clockwise \u00b7 {bank_display(1)}",
-        connected=True,
+        link_state=LinkState.LIVE,
         bank=1,
         dial="cw",
         events=(f"dial: {bank_display(1)}",),
@@ -472,7 +526,7 @@ def build_scenario() -> ScenarioDocument:
     t.step(
         24400,
         f"Dial press \u00b7 back to {bank_display(0)}",
-        connected=True,
+        link_state=LinkState.LIVE,
         bank=0,
         dial="press",
         events=(f"dial: press -> {bank_display(0)}",),
@@ -481,13 +535,13 @@ def build_scenario() -> ScenarioDocument:
     t.step(
         26200,
         "Network loss \u00b7 the whole board breathes amber",
-        connected=False,
+        link_state=LinkState.DOWN,
         events=("feed: stream lost - retrying", "board: link-down overlay"),
     )
     t.step(
         28000,
         "Reconnected \u00b7 Bank 1 restored \u00b7 revision 10",
-        connected=True,
+        link_state=LinkState.LIVE,
         events=("feed: live revision=10", "board: current snapshot rendered"),
     )
 

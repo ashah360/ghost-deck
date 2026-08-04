@@ -18,7 +18,8 @@ Pipeline, all local and offline:
    no audio) and an optimized smaller ``artifacts/ghost-deck-demo.gif``.
 5. Verify both with ffprobe (codec, dimensions, frame rate, duration, frame
    counts, no audio) and write a 2x2 1920x1080 contact sheet PNG — opening
-   link-down, mixed outcomes, Bank 2, final reconnect — for visual review.
+   factory-white standby, mixed outcomes, Bank 2, final reconnect — for
+   visual review.
 
 ``artifacts/`` is git-ignored; the videos are local deliverables only.
 """
