@@ -208,8 +208,9 @@ def test_every_transition_writes_immediately() -> None:
     assert pad_down.pad is LinkState.DOWN
 
     publisher.set_tunnel(TunnelState.DOWN, error="ssh exited with code 255")
-    assert sink.last.tunnel == TunnelHealth.DOWN
-    assert sink.last.last_error == "ssh exited with code 255"
+    tunnel_down = sink.last
+    assert tunnel_down.tunnel is TunnelHealth.DOWN
+    assert tunnel_down.last_error == "ssh exited with code 255"
 
     publisher.set_error("hardware-thread-exited")
     assert sink.last.last_error == "hardware-thread-exited"
