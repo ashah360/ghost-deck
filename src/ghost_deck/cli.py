@@ -538,38 +538,11 @@ def _cmd_install_server(args: argparse.Namespace) -> int:
 
 
 def _cmd_mac(args: argparse.Namespace) -> int:
-    if sys.platform != "darwin":
-        return _fail(
-            "ghost-deck mac drives the Codex Micro through macOS IOKit and "
-            f"cannot run on {sys.platform}; run it on the Mac"
-        )
-    # Imported here so the platform guard above is the only gate this module
-    # adds; FreeMicro itself is imported lazily inside load_freemicro_seam.
-    from .mac.app import run_mac_until_signal
-    from .mac.bankstate import BankStore, default_bank_state_path
-    from .mac.hardware import MacDependencyError, load_freemicro_seam
-    from .mac.health import HealthPublisher, HealthWriter, TunnelHealth
-    from .mac.tunnel import SshTunnel, TunnelState
-
-    token_path: Path = args.token_file if args.token_file is not None else default_token_path()
+    # Pure argument validation first, so misuse is reported identically on
+    # every platform — before the macOS guard and before any side effect.
     health_path: Path = args.health_file if args.health_file is not None else default_health_path()
     if _is_under_hermes(health_path):
         return _fail("refusing to write the health file under ~/.hermes")
-
-    logging.basicConfig(
-        stream=sys.stderr,
-        level=logging.INFO,
-        format="%(asctime)s %(levelname)s %(name)s %(message)s",
-    )
-    try:
-        token = read_token(token_path)
-    except (TokenFileError, OSError) as exc:
-        return _fail(str(exc))
-    try:
-        seam = load_freemicro_seam()
-    except MacDependencyError as exc:
-        return _fail(str(exc))
-
     if args.ssh_destination is None:
         # Without a destination the manual-loopback behaviour is preserved
         # exactly; forward ports would silently do nothing, so refuse them.
@@ -587,6 +560,34 @@ def _cmd_mac(args: argparse.Namespace) -> int:
                 f"port {url_port}; the client only ever talks to the local end "
                 "of its own forward"
             )
+
+    if sys.platform != "darwin":
+        return _fail(
+            "ghost-deck mac drives the Codex Micro through macOS IOKit and "
+            f"cannot run on {sys.platform}; run it on the Mac"
+        )
+    # Imported here so the platform guard above is the only gate this module
+    # adds; FreeMicro itself is imported lazily inside load_freemicro_seam.
+    from .mac.app import run_mac_until_signal
+    from .mac.bankstate import BankStore, default_bank_state_path
+    from .mac.hardware import MacDependencyError, load_freemicro_seam
+    from .mac.health import HealthPublisher, HealthWriter, TunnelHealth
+    from .mac.tunnel import SshTunnel, TunnelState
+
+    token_path: Path = args.token_file if args.token_file is not None else default_token_path()
+    logging.basicConfig(
+        stream=sys.stderr,
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(name)s %(message)s",
+    )
+    try:
+        token = read_token(token_path)
+    except (TokenFileError, OSError) as exc:
+        return _fail(str(exc))
+    try:
+        seam = load_freemicro_seam()
+    except MacDependencyError as exc:
+        return _fail(str(exc))
 
     publisher = HealthPublisher(
         HealthWriter(health_path),

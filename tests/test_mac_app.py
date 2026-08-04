@@ -551,3 +551,73 @@ def test_mac_command_rejects_non_positive_stale_after(value: str) -> None:
     with pytest.raises(SystemExit) as excinfo:
         main(["mac", "--stale-after", value])
     assert excinfo.value.code == 2
+
+
+# -- CLI tunnel/health flags (validated before the platform guard) ---------------------
+
+
+@pytest.mark.parametrize(
+    "destination",
+    ["-oProxyCommand=evil", "ssh://ghost@host", "ghost@host:22", "ghost @host"],
+)
+def test_mac_command_rejects_malformed_ssh_destinations(destination: str) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        main(["mac", "--ssh-destination", destination])
+    assert excinfo.value.code == 2
+
+
+@pytest.mark.parametrize("value", ["0", "65536", "-1", "abc"])
+def test_mac_command_rejects_unforwardable_ports(value: str) -> None:
+    with pytest.raises(SystemExit) as excinfo:
+        main(["mac", "--ssh-destination", "ghost@deck-box", "--ssh-local-port", value])
+    assert excinfo.value.code == 2
+
+
+@pytest.mark.parametrize("flag", ["--ssh-local-port", "--ssh-remote-port"])
+def test_mac_command_forward_ports_require_a_destination(
+    flag: str, capsys: pytest.CaptureFixture[str]
+) -> None:
+    exit_code = main(["mac", flag, "8642"])
+    assert exit_code == 2
+    assert "require --ssh-destination" in capsys.readouterr().err
+
+
+def test_mac_command_rejects_local_port_that_disagrees_with_server_url(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    exit_code = main(["mac", "--ssh-destination", "ghost@deck-box", "--ssh-local-port", "9000"])
+    assert exit_code == 2
+    assert "does not match the --server-url port" in capsys.readouterr().err
+
+
+def test_mac_command_refuses_health_file_under_hermes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setenv("HOME", str(tmp_path))
+    exit_code = main(["mac", "--health-file", str(tmp_path / ".hermes" / "health.json")])
+    assert exit_code == 2
+    assert "refusing to write the health file under ~/.hermes" in capsys.readouterr().err
+
+
+@pytest.mark.skipif(sys.platform == "darwin", reason="guard only fires off-macOS")
+def test_mac_command_accepts_consistent_tunnel_flags_then_platform_guards(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    # Consistent tunnel flags pass validation; on Linux the run is then
+    # refused by the platform guard — proving parsing succeeded and that no
+    # tunnel or hardware side effect precedes the guard.
+    exit_code = main(
+        [
+            "mac",
+            "--server-url",
+            "http://127.0.0.1:9001",
+            "--ssh-destination",
+            "ghost@deck-box",
+            "--ssh-local-port",
+            "9001",
+            "--ssh-remote-port",
+            "8642",
+        ]
+    )
+    assert exit_code == 2
+    assert "macOS" in capsys.readouterr().err

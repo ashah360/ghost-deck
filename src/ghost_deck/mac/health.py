@@ -30,6 +30,7 @@ import time
 from collections.abc import Awaitable, Callable
 from enum import StrEnum
 from pathlib import Path
+from typing import Protocol
 
 from pydantic import BaseModel, ConfigDict
 
@@ -103,6 +104,12 @@ class MacHealth(BaseModel):
     last_error: str | None
 
 
+class HealthSink(Protocol):
+    """Where the publisher sends documents; the atomic file writer in prod."""
+
+    def write(self, health: MacHealth) -> bool: ...
+
+
 class HealthWriter:
     """Atomic private writes of one health document to one path."""
 
@@ -148,7 +155,7 @@ class HealthPublisher:
 
     def __init__(
         self,
-        writer: HealthWriter,
+        writer: HealthSink,
         *,
         tunnel: TunnelHealth = TunnelHealth.DISABLED,
         heartbeat_interval: float = HEARTBEAT_INTERVAL,
