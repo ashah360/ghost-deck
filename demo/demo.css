@@ -97,10 +97,10 @@ body.reduced-motion * { transition: none !important; animation: none !important;
   left: 50%;
   top: 9px;
   width: 5px;
-  height: 16px;
+  height: 18px;
   margin-left: -2.5px;
   border-radius: 3px;
-  background: #6d737c;
+  background: #9aa1ab;
 }
 
 .dial.dial-pressed {
@@ -289,9 +289,6 @@ body.reduced-motion * { transition: none !important; animation: none !important;
   font-size: 12.5px;
   line-height: 1.75;
   color: var(--ink-dim);
-  display: flex;
-  flex-direction: column;
-  justify-content: flex-end;
 }
 
 .log li {
