@@ -1,0 +1,282 @@
+"""Durable SQLite state for Ghost Deck (stdlib sqlite3, WAL).
+
+The store is the single durable writer for slots, acknowledgements, and
+normalized status. Every reconcile/ack/release mutation runs in exactly one
+``BEGIN IMMEDIATE`` transaction opened via :meth:`DeckStore.write`, and the
+monotonic snapshot revision is bumped inside that same transaction — only
+when real state changed.
+
+Schema invariants enforced at the database level:
+
+- at most one *active* (unreleased) session per slot,
+- at most one active session per handle,
+- slots are >= 1 and ``unread`` is a strict boolean.
+
+Migrations are a small ordered list keyed off ``PRAGMA user_version``; no
+framework. In production the database lives outside ``~/.hermes`` (see
+:func:`default_state_path`); tests inject temporary paths.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from types import TracebackType
+from typing import cast
+
+from .domain import DeckStatus, RegistryHealth, SessionRow
+
+_MIGRATIONS: tuple[tuple[str, ...], ...] = (
+    (
+        """
+        CREATE TABLE sessions (
+            uid               TEXT PRIMARY KEY,
+            handle            TEXT NOT NULL,
+            cursor_session_id TEXT,
+            latest_run_id     TEXT NOT NULL,
+            task              TEXT,
+            repo              TEXT,
+            repo_url          TEXT,
+            runtime           TEXT,
+            agents_ui_url     TEXT,
+            status            TEXT NOT NULL,
+            source_status     TEXT NOT NULL,
+            source_updated_at REAL,
+            slot              INTEGER NOT NULL CHECK (slot >= 1),
+            unread            INTEGER NOT NULL CHECK (unread IN (0, 1)),
+            first_seen_at     REAL NOT NULL,
+            updated_at        REAL NOT NULL,
+            terminal_at       REAL,
+            acked_at          REAL,
+            released_at       REAL
+        )
+        """,
+        """
+        CREATE UNIQUE INDEX sessions_active_slot
+            ON sessions (slot) WHERE released_at IS NULL
+        """,
+        """
+        CREATE UNIQUE INDEX sessions_active_handle
+            ON sessions (handle) WHERE released_at IS NULL
+        """,
+        "CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL)",
+        """
+        INSERT INTO meta (key, value) VALUES
+            ('revision', '0'),
+            ('registry_health', 'missing'),
+            ('flagged_handles', '[]')
+        """,
+    ),
+)
+
+_SESSION_COLUMNS = (
+    "uid",
+    "handle",
+    "cursor_session_id",
+    "latest_run_id",
+    "task",
+    "repo",
+    "repo_url",
+    "runtime",
+    "agents_ui_url",
+    "status",
+    "source_status",
+    "source_updated_at",
+    "slot",
+    "unread",
+    "first_seen_at",
+    "updated_at",
+    "terminal_at",
+    "acked_at",
+    "released_at",
+)
+
+
+def default_state_path() -> Path:
+    """Production database location: XDG data dir, never under ``~/.hermes``."""
+    xdg = os.environ.get("XDG_DATA_HOME")
+    base = Path(xdg) if xdg else Path.home() / ".local" / "share"
+    return base / "ghost-deck" / "deck.sqlite3"
+
+
+def _row_to_session(row: sqlite3.Row) -> SessionRow:
+    return SessionRow(
+        uid=row["uid"],
+        handle=row["handle"],
+        cursor_session_id=row["cursor_session_id"],
+        latest_run_id=row["latest_run_id"],
+        task=row["task"],
+        repo=row["repo"],
+        repo_url=row["repo_url"],
+        runtime=row["runtime"],
+        agents_ui_url=row["agents_ui_url"],
+        status=DeckStatus(row["status"]),
+        source_status=row["source_status"],
+        source_updated_at=row["source_updated_at"],
+        slot=row["slot"],
+        unread=bool(row["unread"]),
+        first_seen_at=row["first_seen_at"],
+        updated_at=row["updated_at"],
+        terminal_at=row["terminal_at"],
+        acked_at=row["acked_at"],
+        released_at=row["released_at"],
+    )
+
+
+def _session_params(row: SessionRow) -> dict[str, str | int | float | None]:
+    params = row.model_dump(mode="python")
+    params["status"] = row.status.value
+    params["unread"] = int(row.unread)
+    return cast("dict[str, str | int | float | None]", params)
+
+
+class DeckStore:
+    """Typed access to one Ghost Deck SQLite database."""
+
+    def __init__(self, conn: sqlite3.Connection) -> None:
+        self._conn = conn
+
+    @classmethod
+    def open(cls, path: str | Path) -> DeckStore:
+        db_path = Path(path)
+        db_path.parent.mkdir(parents=True, exist_ok=True)
+        conn = sqlite3.connect(str(db_path), isolation_level=None)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA synchronous=NORMAL")
+        conn.execute("PRAGMA busy_timeout=5000")
+        store = cls(conn)
+        store._migrate()
+        return store
+
+    def close(self) -> None:
+        self._conn.close()
+
+    def __enter__(self) -> DeckStore:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc: BaseException | None,
+        tb: TracebackType | None,
+    ) -> None:
+        self.close()
+
+    def _migrate(self) -> None:
+        version = int(self._conn.execute("PRAGMA user_version").fetchone()[0])
+        for target, statements in enumerate(_MIGRATIONS, start=1):
+            if version >= target:
+                continue
+            self._conn.execute("BEGIN IMMEDIATE")
+            try:
+                for statement in statements:
+                    self._conn.execute(statement)
+                self._conn.execute(f"PRAGMA user_version = {target:d}")
+            except BaseException:
+                self._conn.execute("ROLLBACK")
+                raise
+            self._conn.execute("COMMIT")
+
+    @contextmanager
+    def write(self) -> Iterator[None]:
+        """The one writer transaction wrapping a whole mutation.
+
+        Commits on success, rolls back on any error. Callers bump the
+        revision inside this context if — and only if — state changed.
+        """
+        self._conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield
+        except BaseException:
+            self._conn.execute("ROLLBACK")
+            raise
+        self._conn.execute("COMMIT")
+
+    # -- meta ---------------------------------------------------------------
+
+    def _meta(self, key: str) -> str:
+        row = self._conn.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
+        return cast(str, row["value"])
+
+    def _set_meta(self, key: str, value: str) -> None:
+        self._conn.execute("UPDATE meta SET value = ? WHERE key = ?", (value, key))
+
+    def revision(self) -> int:
+        return int(self._meta("revision"))
+
+    def bump_revision(self) -> int:
+        """Increment the snapshot revision. Only call for real state changes."""
+        new = self.revision() + 1
+        self._set_meta("revision", str(new))
+        return new
+
+    def registry_health(self) -> tuple[RegistryHealth, tuple[str, ...]]:
+        health = RegistryHealth(self._meta("registry_health"))
+        flagged = tuple(cast("list[str]", json.loads(self._meta("flagged_handles"))))
+        return health, flagged
+
+    def set_registry_health(self, health: RegistryHealth, flagged: tuple[str, ...]) -> bool:
+        """Persist the latest registry-read health. Returns True if it changed."""
+        if self.registry_health() == (health, flagged):
+            return False
+        self._set_meta("registry_health", health.value)
+        self._set_meta("flagged_handles", json.dumps(list(flagged)))
+        return True
+
+    # -- sessions -----------------------------------------------------------
+
+    def get(self, uid: str) -> SessionRow | None:
+        row = self._conn.execute("SELECT * FROM sessions WHERE uid = ?", (uid,)).fetchone()
+        return _row_to_session(row) if row is not None else None
+
+    def active_by_handle(self, handle: str) -> SessionRow | None:
+        row = self._conn.execute(
+            "SELECT * FROM sessions WHERE handle = ? AND released_at IS NULL",
+            (handle,),
+        ).fetchone()
+        return _row_to_session(row) if row is not None else None
+
+    def was_released(self, handle: str, latest_run_id: str) -> bool:
+        """Whether this exact dispatch was already tracked and released.
+
+        The source registry keeps terminal entries for up to 7 days, so a
+        released dispatch keeps reappearing in reads; this lookup lets the
+        reconciler ignore it instead of resurrecting a dismissed session.
+        """
+        row = self._conn.execute(
+            "SELECT 1 FROM sessions"
+            " WHERE handle = ? AND latest_run_id = ? AND released_at IS NOT NULL"
+            " LIMIT 1",
+            (handle, latest_run_id),
+        ).fetchone()
+        return row is not None
+
+    def active_rows(self) -> tuple[SessionRow, ...]:
+        rows = self._conn.execute(
+            "SELECT * FROM sessions WHERE released_at IS NULL ORDER BY slot"
+        ).fetchall()
+        return tuple(_row_to_session(row) for row in rows)
+
+    def occupied_slots(self) -> frozenset[int]:
+        rows = self._conn.execute("SELECT slot FROM sessions WHERE released_at IS NULL").fetchall()
+        return frozenset(cast(int, row["slot"]) for row in rows)
+
+    def insert(self, row: SessionRow) -> None:
+        columns = ", ".join(_SESSION_COLUMNS)
+        placeholders = ", ".join(f":{name}" for name in _SESSION_COLUMNS)
+        self._conn.execute(
+            f"INSERT INTO sessions ({columns}) VALUES ({placeholders})",
+            _session_params(row),
+        )
+
+    def update(self, row: SessionRow) -> None:
+        assignments = ", ".join(f"{name} = :{name}" for name in _SESSION_COLUMNS if name != "uid")
+        self._conn.execute(
+            f"UPDATE sessions SET {assignments} WHERE uid = :uid",
+            _session_params(row),
+        )
