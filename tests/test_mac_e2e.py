@@ -27,6 +27,7 @@ from ghost_deck.mac.bankstate import BankStore
 from ghost_deck.mac.board import (
     ACKED_BRIGHTNESS,
     EMPTY_FRAME,
+    FACTORY_WHITE_FRAME,
     KEYS_PER_BANK,
     LINK_DOWN_FRAME,
     LedFrame,
@@ -122,8 +123,8 @@ async def harness(tmp_path: Path) -> AsyncIterator[Harness]:
 
 
 async def test_registry_to_leds_frame_progression_and_actions(harness: Harness) -> None:
-    # 1. Before the first snapshot is proven, the board breathes amber.
-    await harness.wait_frames(lambda frames: frames == (LINK_DOWN_FRAME,) * KEYS_PER_BANK)
+    # 1. Before the feed has resolved either way, the board stays factory white.
+    await harness.wait_frames(lambda frames: frames == (FACTORY_WHITE_FRAME,) * KEYS_PER_BANK)
 
     # 2. Empty registry: six very dim breathing white keys.
     await harness.wait_frames(lambda frames: frames == (EMPTY_FRAME,) * KEYS_PER_BANK)
