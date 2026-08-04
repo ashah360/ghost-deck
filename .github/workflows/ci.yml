@@ -1,0 +1,61 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  quality:
+    name: Quality & build (Python 3.13)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v9
+        with:
+          python-version: "3.13"
+      - name: Check lockfile is up to date
+        run: uv lock --check
+      - name: Sync frozen dev environment
+        run: uv sync --frozen --extra dev
+      - name: Ruff lint
+        run: uv run ruff check .
+      - name: Ruff format
+        run: uv run ruff format --check .
+      - name: Mypy (strict)
+        run: uv run mypy
+      - name: Build wheel and sdist
+        run: uv build
+      - name: Check distribution metadata
+        run: uvx twine check --strict dist/*
+      - name: Check wheel contents
+        run: uvx check-wheel-contents dist/*.whl
+
+  test:
+    name: Tests (Python ${{ matrix.python-version }})
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: astral-sh/setup-uv@v9
+        with:
+          python-version: ${{ matrix.python-version }}
+      - name: Sync frozen dev environment
+        run: uv sync --frozen --extra dev
+      # The demo browser tests skip silently when no Chromium/Chrome exists;
+      # CI must actually run them. GitHub's Ubuntu runners ship Google Chrome,
+      # so discovery failing here is a real breakage, not an expected skip.
+      - name: Assert a supported browser is discoverable
+        run: >
+          uv run python -c "from ghost_deck.demo.export import find_browser;
+          path = find_browser();
+          assert path, 'no Chromium/Chrome discoverable: browser tests would skip';
+          print(path)"
+      - name: Pytest
+        run: uv run pytest
